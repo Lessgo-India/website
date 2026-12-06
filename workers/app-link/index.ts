@@ -7,7 +7,7 @@ type StoreField = 'ANDROID_APP_URL' | 'IOS_APP_URL';
 
 const APP_LINK = 'https://go.lessgo.in/invite';
 const LOGO = 'https://lessgo-asset.s3.ap-south-1.amazonaws.com/images/logo.png';
-const PREVIEW_IMAGE_PATH = '/social/app-invite-v2.png';
+const PREVIEW_IMAGE_PATH = '/social/app-invite-v3.png';
 const PREVIEW_IMAGE = `https://go.lessgo.in${PREVIEW_IMAGE_PATH}`;
 const PREVIEW_ALT = 'Fun is on you. Managing is on us. Hangouts made easy with Lessgo.';
 const PREVIEW_AGENT = /bot|crawler|spider|facebookexternalhit|facebot|bingpreview|SkypeUriPreview|^WhatsApp\//i;
@@ -78,8 +78,8 @@ function escapeHtml(value: string): string {
 
 function downloadPage(androidUrl: string, iosUrl?: string): string {
   const iosButton = iosUrl
-    ? `<a class="store" href="${escapeHtml(iosUrl)}"><small>Download on the</small><strong>App Store</strong></a>`
-    : '<span class="store unavailable" aria-disabled="true"><small>Coming soon on the</small><strong>App Store</strong></span>';
+    ? `<a class="store" href="${escapeHtml(iosUrl)}" aria-label="Download on the App Store"><img src="/store-badges/app-store.svg" alt="Download on the App Store" width="168" height="56"></a>`
+    : '<span class="store unavailable" aria-disabled="true" aria-label="App Store download coming soon"><img src="/store-badges/app-store.svg" alt="Download on the App Store" width="168" height="56"><small>Coming soon</small></span>';
   const availability = iosUrl
     ? ''
     : '<p class="notice" role="status">Lessgo for iOS is coming soon. The App Store link will be available here when it launches.</p>';
@@ -94,6 +94,8 @@ function downloadPage(androidUrl: string, iosUrl?: string): string {
   <meta name="description" content="Fun is on you. Managing is on us. Hangouts made easy with Lessgo: plan it, split it, relive it.">
   <meta name="robots" content="noindex, nofollow">
   <link rel="canonical" href="${APP_LINK}">
+  <link rel="icon" type="image/x-icon" href="/favicon.ico">
+  <link rel="apple-touch-icon" href="${LOGO}">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Lessgo">
   <meta property="og:title" content="Fun is on you. Managing is on us.">
@@ -121,11 +123,10 @@ function downloadPage(androidUrl: string, iosUrl?: string): string {
     h1 { margin: 32px 0 16px; font-family: Outfit, Inter, system-ui, sans-serif; font-size: clamp(32px, 7vw, 48px); line-height: 1.1; letter-spacing: -.04em; }
     p { margin: 0; color: var(--muted); font-size: 16px; line-height: 1.6; }
     .stores { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
-    .store { flex: 1 1 180px; min-height: 64px; display: flex; flex-direction: column; justify-content: center; gap: 2px; padding: 12px 24px; border: 1px solid var(--line); border-radius: 999px; color: var(--ink); background: var(--bg); text-decoration: none; }
+    .store { flex: 1 1 180px; min-height: 64px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 20px; color: var(--ink); background: transparent; text-decoration: none; }
+    .store img { display: block; width: auto; max-width: 100%; height: 56px; object-fit: contain; }
     .store small { font-size: 12px; }
-    .store strong { font-size: 20px; }
-    .android { background: var(--lime); color: var(--on-lime); border-color: transparent; }
-    .unavailable { color: var(--muted); border-style: dashed; }
+    .unavailable { color: var(--muted); }
     a:focus-visible { outline: 3px solid var(--ink); outline-offset: 4px; }
     .notice { margin-top: 24px; font-size: 14px; }
     footer { margin-top: 32px; font-size: 14px; }
@@ -142,7 +143,7 @@ function downloadPage(androidUrl: string, iosUrl?: string): string {
     <p>Fun is on you. Managing is on us.<br>Plan it, split it, relive it with your crew.</p>
     <div class="stores" aria-label="App download options">
       ${iosButton}
-      <a class="store android" href="${escapeHtml(androidUrl)}"><small>Get it on</small><strong>Google Play</strong></a>
+      <a class="store android" href="${escapeHtml(androidUrl)}" aria-label="Get it on Google Play"><img src="/store-badges/play-store-badge.png" alt="Get it on Google Play" width="188" height="56"></a>
     </div>
     ${availability}
     <footer>On your phone? Choose your store above.<br><a href="https://lessgo.in">Explore Lessgo</a></footer>

@@ -163,17 +163,24 @@ a destination or enter the page.
 
 The fresh `/invite` URL avoids messaging-app caches of the old logo preview;
 already-sent messages can retain their cached cards. The versioned
-[1200x630 PNG](workers/app-link/assets/social/app-invite-v2.png) uses the app's
+[1200x630 PNG](workers/app-link/assets/social/app-invite-v3.png) uses the app's
 Outfit/Inter typography and domain colours. It is served as a static Worker
 asset before platform routing, so an Android image request cannot be redirected
 to Google Play. The image has an immutable cache policy; change its filename
 and metadata together when publishing a new image.
 
+The banner and landing controls reuse the website's official, unmodified
+App Store/Google Play badges on neutral backgrounds. An unpublished iOS store
+keeps its badge non-clickable and explicitly marked "Coming soon".
+The Go endpoint also serves the same multi-resolution favicon as the website
+at `/favicon.ico`, with a matching icon link and Apple touch icon.
+
 To regenerate the committed banner from the website root, run
 `npm run preview:generate`. The [generator](scripts/generate-app-invite-preview.mjs)
 uses the existing Next.js image renderer and fetches pinned public Google Font
 files and the existing Lessgo logo; it requires network access but no new
-dependencies. The generated PNG is committed, so Worker CI/deployments do not
+dependencies. It also copies the existing website badges and favicon into
+the static asset directory. The generated assets are committed, so Worker CI/deployments do not
 need the font downloads.
 
 The Worker is an independent package/deployment, not a Railway route, so the
