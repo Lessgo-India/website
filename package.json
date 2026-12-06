@@ -1,7 +1,7 @@
 {
   "name": "lessgo-website",
   "private": true,
-  "version": "3.3.2",
+  "version": "4.5.3",
   "type": "module",
   "engines": {
     "node": ">=20.19.0"
@@ -12,6 +12,7 @@
     "start": "next start",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
+    "preview:generate": "node scripts/generate-app-invite-preview.mjs",
     "test:delete-account": "node --experimental-strip-types --test components/analytics.test.mjs web/lib/accountDeletion.test.mjs",
     "test:footer-links": "node --experimental-strip-types --test content/site.test.mjs",
     "test:admin-policy": "node --experimental-strip-types --test web/lib/adminGatewayPolicy.test.mjs web/lib/adminLoginRateLimitPolicy.test.mjs web/lib/boundedJsonBody.test.mjs web/lib/bugHouseView.test.mjs web/lib/adminGatewayRoute.test.mjs web/lib/contentSecurityPolicy.test.mjs",

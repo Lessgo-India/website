@@ -5,8 +5,11 @@ interface WorkerEnv {
 
 type StoreField = 'ANDROID_APP_URL' | 'IOS_APP_URL';
 
-const APP_LINK = 'https://go.lessgo.in/app';
+const APP_LINK = 'https://go.lessgo.in/invite';
 const LOGO = 'https://lessgo-asset.s3.ap-south-1.amazonaws.com/images/logo.png';
+const PREVIEW_IMAGE_PATH = '/social/app-invite-v2.png';
+const PREVIEW_IMAGE = `https://go.lessgo.in${PREVIEW_IMAGE_PATH}`;
+const PREVIEW_ALT = 'Fun is on you. Managing is on us. Hangouts made easy with Lessgo.';
 const PREVIEW_AGENT = /bot|crawler|spider|facebookexternalhit|facebot|bingpreview|SkypeUriPreview|^WhatsApp\//i;
 const RESPONSE_HEADERS = {
   'Cache-Control': 'no-store, max-age=0',
@@ -16,7 +19,7 @@ const RESPONSE_HEADERS = {
   'X-Robots-Tag': 'noindex, nofollow',
   'Referrer-Policy': 'no-referrer',
   'Strict-Transport-Security': 'max-age=31536000',
-  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src https://lessgo-asset.s3.ap-south-1.amazonaws.com; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
+  'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; img-src 'self' https://lessgo-asset.s3.ap-south-1.amazonaws.com; base-uri 'none'; frame-ancestors 'none'; form-action 'none'",
 };
 
 class StoreConfigurationError extends Error {
@@ -88,20 +91,25 @@ function downloadPage(androidUrl: string, iosUrl?: string): string {
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <title>Get Lessgo - Hangouts made easy</title>
-  <meta name="description" content="Plan hangouts, invite your friends, and split expenses with Lessgo. Get the app for your phone.">
+  <meta name="description" content="Fun is on you. Managing is on us. Hangouts made easy with Lessgo: plan it, split it, relive it.">
   <meta name="robots" content="noindex, nofollow">
   <link rel="canonical" href="${APP_LINK}">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="Lessgo">
-  <meta property="og:title" content="Get Lessgo - Hangouts made easy">
-  <meta property="og:description" content="Your next hangout starts here. Plan together, split expenses, and make it happen with Lessgo.">
+  <meta property="og:title" content="Fun is on you. Managing is on us.">
+  <meta property="og:description" content="Hangouts made easy with Lessgo. Plan it, split it, relive it. Come join the crew.">
   <meta property="og:url" content="${APP_LINK}">
-  <meta property="og:image" content="${LOGO}">
-  <meta property="og:image:alt" content="Lessgo">
-  <meta name="twitter:card" content="summary">
-  <meta name="twitter:title" content="Get Lessgo - Hangouts made easy">
-  <meta name="twitter:description" content="Plan together, split expenses, and make it happen with Lessgo.">
-  <meta name="twitter:image" content="${LOGO}">
+  <meta property="og:image" content="${PREVIEW_IMAGE}">
+  <meta property="og:image:secure_url" content="${PREVIEW_IMAGE}">
+  <meta property="og:image:type" content="image/png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="${PREVIEW_ALT}">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="Fun is on you. Managing is on us.">
+  <meta name="twitter:description" content="Hangouts made easy with Lessgo. Plan it, split it, relive it.">
+  <meta name="twitter:image" content="${PREVIEW_IMAGE}">
+  <meta name="twitter:image:alt" content="${PREVIEW_ALT}">
   <style>
     :root { color-scheme: light dark; --bg: #ffffff; --surface: #f7f7f8; --ink: #0c0c0f; --muted: #55555f; --line: rgba(10,10,15,.1); --lime: #b4e22e; --on-lime: #16190f; }
     * { box-sizing: border-box; }
@@ -109,6 +117,7 @@ function downloadPage(androidUrl: string, iosUrl?: string): string {
     main { width: 100%; max-width: 560px; padding: 48px 32px; border: 1px solid var(--line); border-radius: 28px; background: var(--surface); text-align: center; }
     .brand { display: inline-flex; align-items: center; gap: 12px; font-size: 24px; font-weight: 800; letter-spacing: -.04em; }
     .brand img { width: 52px; height: 52px; object-fit: contain; border-radius: 14px; }
+    .poster { display: block; width: 100%; height: auto; margin-top: 28px; border-radius: 20px; }
     h1 { margin: 32px 0 16px; font-family: Outfit, Inter, system-ui, sans-serif; font-size: clamp(32px, 7vw, 48px); line-height: 1.1; letter-spacing: -.04em; }
     p { margin: 0; color: var(--muted); font-size: 16px; line-height: 1.6; }
     .stores { display: flex; flex-wrap: wrap; gap: 12px; margin-top: 32px; }
@@ -128,8 +137,9 @@ function downloadPage(androidUrl: string, iosUrl?: string): string {
 <body>
   <main>
     <div class="brand"><img src="${LOGO}" alt="" width="52" height="52">Lessgo</div>
-    <h1>Your next hangout starts here.</h1>
-    <p>Plan together. Split expenses. Make it happen with Lessgo.</p>
+    <img class="poster" src="${PREVIEW_IMAGE_PATH}" alt="${PREVIEW_ALT}" width="1200" height="630">
+    <h1>Hangouts made easy.</h1>
+    <p>Fun is on you. Managing is on us.<br>Plan it, split it, relive it with your crew.</p>
     <div class="stores" aria-label="App download options">
       ${iosButton}
       <a class="store android" href="${escapeHtml(androidUrl)}"><small>Get it on</small><strong>Google Play</strong></a>
@@ -148,7 +158,7 @@ const appLinkWorker = {
     }
 
     const path = new URL(request.url).pathname;
-    if (path !== '/' && path !== '/app' && path !== '/app/') {
+    if (path !== '/' && path !== '/app' && path !== '/app/' && path !== '/invite' && path !== '/invite/') {
       return respond(request, `Link not found. Get Lessgo at ${APP_LINK}`, 404);
     }
 
