@@ -174,6 +174,10 @@ test('production uses the custom domain and staging cannot claim it', () => {
   assert.deepEqual(config.env.staging.routes, []);
   assert.equal(config.env.staging.workers_dev, true);
   assert.equal(config.vars.ANDROID_APP_URL, ANDROID_URL);
-  assert.equal(config.vars.IOS_APP_URL, '');
+  const ios = worker.fetch(request('iPhone'), config.vars);
+  assert.equal(ios.status, config.vars.IOS_APP_URL?.trim() ? 302 : 200);
+  if (ios.status === 302) {
+    assert.equal(ios.headers.get('Location'), new URL(config.vars.IOS_APP_URL).href);
+  }
   assert.deepEqual(config.env.staging.vars, config.vars);
 });
