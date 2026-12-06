@@ -1,0 +1,20 @@
+{
+  "name": "lessgo-app-link",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "scripts": {
+    "dev": "wrangler dev --env \"\"",
+    "test": "node --experimental-strip-types --test index.test.mjs",
+    "typecheck": "tsc --noEmit",
+    "deploy:check": "wrangler deploy --env \"\" --dry-run --outdir .wrangler/dry-run && wrangler deploy --env staging --dry-run --outdir .wrangler/dry-run-staging",
+    "deploy:staging": "wrangler deploy --env staging",
+    "deploy": "wrangler deploy --env \"\""
+  },
+  "devDependencies": {
+    "typescript": "~5.9.2",
+    "wrangler": "4.171.0"
+  }
+}

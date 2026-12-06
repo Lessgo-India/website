@@ -1,0 +1,33 @@
+name: App download link
+
+on:
+  pull_request:
+    branches: [staging, main]
+    paths:
+      - 'workers/app-link/**'
+      - '.github/workflows/app-link.yml'
+  push:
+    branches: [staging, main]
+    paths:
+      - 'workers/app-link/**'
+      - '.github/workflows/app-link.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: workers/app-link
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: workers/app-link/package-lock.json
+      - run: npm ci
+      - run: npm test && npm run typecheck && npm run deploy:check

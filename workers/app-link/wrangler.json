@@ -1,0 +1,33 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "lessgo-app-link",
+  "main": "index.ts",
+  "compatibility_date": "2026-12-06",
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    {
+      "pattern": "go.lessgo.in",
+      "custom_domain": true
+    }
+  ],
+  "vars": {
+    "ANDROID_APP_URL": "https://play.google.com/store/apps/details?id=com.lessgo.india",
+    "IOS_APP_URL": ""
+  },
+  "observability": {
+    "enabled": true
+  },
+  "env": {
+    "staging": {
+      "name": "lessgo-app-link-staging",
+      "workers_dev": true,
+      "preview_urls": false,
+      "routes": [],
+      "vars": {
+        "ANDROID_APP_URL": "https://play.google.com/store/apps/details?id=com.lessgo.india",
+        "IOS_APP_URL": ""
+      }
+    }
+  }
+}

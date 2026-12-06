@@ -17,6 +17,11 @@ dist-ssr
 .env.*
 !.env.local.example
 
+# Cloudflare local credentials and generated Worker output
+.dev.vars
+.dev.vars.*
+.wrangler
+
 # Next.js build output
 .next
 out

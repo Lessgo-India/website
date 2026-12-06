@@ -150,6 +150,61 @@ mobile `0.0.414` or newer last. The website never receives the gateway admin
 key in browser code; its route handler keeps that credential server-side and
 allowlists only the current dashboard and Bug House operations.
 
+### Smart app download link
+
+Share **`https://go.lessgo.in/app`** in generic app invitations. The standalone
+[Cloudflare Worker](workers/app-link/index.ts) redirects Android to Google Play
+and recognized iOS devices to the configured App Store listing. Desktop,
+unknown-device, iPad desktop-mode, and messaging-preview requests receive a
+branded page with manual store choices and Open Graph metadata. `/` and `/app/`
+also work. Responses are not cached, and incoming query parameters never select
+a destination or enter the page.
+
+The Worker is an independent package/deployment, not a Railway route, so the
+website's Node runtime and dependencies stay unchanged. It requires Node
+**22.12+**; CI uses Node 24:
+
+```bash
+cd workers/app-link
+npm ci
+npm test
+npm run typecheck
+npm run deploy:check
+npm run dev
+```
+
+Store URLs are public bindings in [wrangler.json](workers/app-link/wrangler.json).
+`ANDROID_APP_URL` must be the HTTPS Google Play listing for `com.lessgo.india`.
+`IOS_APP_URL` may be empty **only while iOS is unpublished**; the page then
+explicitly says "Coming soon" instead of redirecting to a broken listing. Set
+both production and staging bindings to the confirmed public App Store URL
+when it launches. The Next.js site's separate `NEXT_PUBLIC_IOS_APP_URL` must
+also be updated so its store badges stay consistent.
+
+Deployment:
+
+1. Use an account authorized for the active `lessgo.in` Cloudflare zone.
+   Authenticate with `npx wrangler login`, or supply a suitably scoped
+   `CLOUDFLARE_API_TOKEN` and `CLOUDFLARE_ACCOUNT_ID` outside source control.
+2. From the reviewed staging branch, run `npm run deploy:staging`. This publishes
+   a separate `lessgo-app-link-staging` Worker on its `workers.dev` hostname;
+   it never attaches to the production domain.
+3. Promote staging to main through the normal release/version workflow, then
+   run `npm run deploy` from main. Cloudflare creates the `go.lessgo.in` DNS
+   record and HTTPS certificate. Do not create a CNAME to `workers.dev` or
+   overwrite an existing hostname without checking its owner.
+4. Verify an Android request returns `302` to Google Play, an iOS request
+   returns `302` only when its public listing is configured, and desktop and
+   preview requests return the branded HTML. Check `Cache-Control: no-store`.
+5. Publish the endpoint before distributing the mobile app update that uses it.
+
+The [Worker CI workflow](.github/workflows/app-link.yml) validates both deployment
+configurations without credentials; deployment is explicit from the approved
+release branch. No database, app-install detection, tracking script, or
+deferred-deep-link SDK is involved. Existing `/e/:id` browser RSVP links are
+unchanged. Opening installed-app content and preserving invitations through
+installation require a separate Universal Links/App Links implementation.
+
 ## 🤝 Partner portal
 
 ### Installable mobile app
