@@ -1,10 +1,10 @@
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { createElement } from 'react';
 import { ImageResponse } from 'next/og.js';
 
 const width = 1200;
 const height = 630;
-const output = new URL('../workers/app-link/assets/social/app-invite-v2.png', import.meta.url);
+const output = new URL('../workers/app-link/assets/social/app-invite-v3.png', import.meta.url);
 const colors = {
   bg: '#121110',
   ink: '#F5F2EC',
@@ -22,11 +22,18 @@ async function publicAsset(url) {
   return response.arrayBuffer();
 }
 
-const [outfit, inter, logo] = await Promise.all([
+const [outfit, inter, logo, appStoreBadge, playStoreBadge, favicon] = await Promise.all([
   publicAsset('https://fonts.gstatic.com/s/outfit/v15/QGYyz_MVcBeNP4NjuGObqx1XmO1I4bCyC4E.ttf'),
   publicAsset('https://fonts.gstatic.com/s/inter/v20/UcCO3FwrK3iLTeHuS_nVMrMxCp50SjIw2boKoduKmMEVuLyfMZg.ttf'),
   publicAsset('https://lessgo-asset.s3.ap-south-1.amazonaws.com/images/logo.png'),
+  readFile(new URL('../public/store-badges/app-store.svg', import.meta.url)),
+  readFile(new URL('../public/store-badges/play-store-badge.png', import.meta.url)),
+  publicAsset('https://lessgo-asset.s3.ap-south-1.amazonaws.com/images/logo.ico'),
 ]);
+const faviconBytes = Buffer.from(favicon);
+if (faviconBytes.readUInt16LE(0) !== 0 || faviconBytes.readUInt16LE(2) !== 1 || faviconBytes.readUInt16LE(4) < 1) {
+  throw new Error('The website favicon did not return a valid ICO asset');
+}
 
 const div = (style, ...children) => createElement('div', { style: { display: 'flex', ...style } }, ...children);
 const at = (left, top, style, ...children) => div({ position: 'absolute', left, top, ...style }, ...children);
@@ -75,14 +82,12 @@ const artwork = div({
   at(59, 279, {}, text('Managing is on us.', { fontSize: 76, letterSpacing: -3.1, lineHeight: 1.08, color: colors.lime })),
   at(63, 401, {}, text('Hangouts made easy.', { fontSize: 40, letterSpacing: -1.1 })),
   at(64, 461, { fontFamily: 'Inter', fontWeight: 400, fontSize: 24, color: colors.muted }, 'Plan it. Split it. Relive it.'),
-  at(63, 541, {
-    height: 50, padding: '0 22px', gap: 16, alignItems: 'center',
-    borderRadius: 25, background: colors.ink, color: '#141210',
-  },
-    text('go.lessgo.in/invite', { fontSize: 24, letterSpacing: -0.5 }),
-    createElement('svg', { width: 24, height: 24, viewBox: '0 0 24 24' },
-      createElement('path', { d: 'M4 12h15m-6-6l6 6-6 6', fill: 'none', stroke: '#141210', strokeWidth: 2.5, strokeLinecap: 'round', strokeLinejoin: 'round' })),
+  at(63, 522, { gap: 16, alignItems: 'center' },
+    createElement('img', { src: `data:image/svg+xml;base64,${appStoreBadge.toString('base64')}`, width: 168, height: 56 }),
+    createElement('img', { src: `data:image/png;base64,${playStoreBadge.toString('base64')}`, width: 188, height: 56 }),
   ),
+  at(63, 585, { fontFamily: 'Inter', fontWeight: 400, fontSize: 12, color: colors.muted }, 'iOS coming soon'),
+  at(463, 543, {}, text('go.lessgo.in/invite', { fontSize: 21, letterSpacing: -0.5 })),
   at(898, 58, {
     width: 233, height: 60, alignItems: 'center', justifyContent: 'center',
     background: colors.orange, color: '#1A1206', borderRadius: 18, transform: 'rotate(8deg)',
@@ -150,5 +155,11 @@ if (png.readUInt32BE(16) !== width || png.readUInt32BE(20) !== height || png.len
   throw new Error('Preview image did not meet the required dimensions or size budget');
 }
 await mkdir(new URL('../workers/app-link/assets/social/', import.meta.url), { recursive: true });
-await writeFile(output, png);
+await mkdir(new URL('../workers/app-link/assets/store-badges/', import.meta.url), { recursive: true });
+await Promise.all([
+  writeFile(output, png),
+  writeFile(new URL('../workers/app-link/assets/store-badges/app-store.svg', import.meta.url), appStoreBadge),
+  writeFile(new URL('../workers/app-link/assets/store-badges/play-store-badge.png', import.meta.url), playStoreBadge),
+  writeFile(new URL('../workers/app-link/assets/favicon.ico', import.meta.url), faviconBytes),
+]);
 console.log(`Generated ${width}x${height} invitation banner (${png.length} bytes): ${output.pathname}`);
