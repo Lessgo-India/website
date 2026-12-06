@@ -7,7 +7,7 @@ const ANDROID_URL = 'https://play.google.com/store/apps/details?id=com.lessgo.in
 const IOS_URL = 'https://apps.apple.com/in/app/lessgo/id6812147102';
 const env = { ANDROID_APP_URL: ANDROID_URL, IOS_APP_URL: IOS_URL };
 
-function request(userAgent = '', { path = '/app', method = 'GET', platform } = {}) {
+function request(userAgent = '', { path = '/invite', method = 'GET', platform } = {}) {
   const headers = { 'User-Agent': userAgent };
   if (platform) headers['Sec-CH-UA-Platform'] = platform;
   return new Request(`https://go.lessgo.in${path}`, { method, headers });
@@ -64,8 +64,13 @@ for (const userAgent of [
     assert.match(response.headers.get('Cache-Control'), /no-store/);
     assert.match(html, /href="https:\/\/play\.google\.com\/store\/apps\/details\?id=com\.lessgo\.india"/);
     assert.ok(html.includes(`href="${IOS_URL}"`));
-    assert.match(html, /property="og:url" content="https:\/\/go\.lessgo\.in\/app"/);
-    assert.match(html, /property="og:image"/);
+    assert.match(html, /property="og:url" content="https:\/\/go\.lessgo\.in\/invite"/);
+    assert.match(html, /property="og:title" content="Fun is on you\. Managing is on us\."/);
+    assert.match(html, /property="og:image" content="https:\/\/go\.lessgo\.in\/social\/app-invite-v2\.png"/);
+    assert.match(html, /property="og:image:width" content="1200"/);
+    assert.match(html, /property="og:image:height" content="630"/);
+    assert.match(html, /name="twitter:card" content="summary_large_image"/);
+    assert.match(html, /class="poster" src="\/social\/app-invite-v2\.png"/);
     assert.doesNotMatch(html, /<script/i);
   });
 }
@@ -144,7 +149,7 @@ test('incoming query parameters cannot change a redirect or leak into the fallba
   assert.doesNotMatch(await desktop.text(), /example\.com|private-value/);
 });
 
-for (const path of ['/', '/app', '/app/']) {
+for (const path of ['/', '/app', '/app/', '/invite', '/invite/']) {
   test(`accepts the download path ${path}`, () => {
     assert.equal(worker.fetch(request('Android', { path }), env).status, 302);
   });
@@ -180,4 +185,17 @@ test('production uses the custom domain and staging cannot claim it', () => {
     assert.equal(ios.headers.get('Location'), new URL(config.vars.IOS_APP_URL).href);
   }
   assert.deepEqual(config.env.staging.vars, config.vars);
+  assert.deepEqual(config.assets, { directory: './assets', run_worker_first: false });
+  assert.deepEqual(config.env.staging.assets, config.assets);
+});
+
+test('the social preview is a real 1200x630 PNG within the sharing size budget', () => {
+  const png = readFileSync(new URL('./assets/social/app-invite-v2.png', import.meta.url));
+  assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+  assert.equal(png.readUInt32BE(16), 1200);
+  assert.equal(png.readUInt32BE(20), 630);
+  assert.ok(png.length <= 500_000, `Preview is too large: ${png.length} bytes`);
+  const headers = readFileSync(new URL('./assets/_headers', import.meta.url), 'utf8');
+  assert.match(headers, /^\/social\/app-invite-v2\.png/m);
+  assert.match(headers, /Cache-Control: public, max-age=31536000, immutable/);
 });
