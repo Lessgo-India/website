@@ -66,11 +66,15 @@ for (const userAgent of [
     assert.ok(html.includes(`href="${IOS_URL}"`));
     assert.match(html, /property="og:url" content="https:\/\/go\.lessgo\.in\/invite"/);
     assert.match(html, /property="og:title" content="Fun is on you\. Managing is on us\."/);
-    assert.match(html, /property="og:image" content="https:\/\/go\.lessgo\.in\/social\/app-invite-v2\.png"/);
+    assert.match(html, /property="og:image" content="https:\/\/go\.lessgo\.in\/social\/app-invite-v3\.png"/);
     assert.match(html, /property="og:image:width" content="1200"/);
     assert.match(html, /property="og:image:height" content="630"/);
     assert.match(html, /name="twitter:card" content="summary_large_image"/);
-    assert.match(html, /class="poster" src="\/social\/app-invite-v2\.png"/);
+    assert.match(html, /class="poster" src="\/social\/app-invite-v3\.png"/);
+    assert.match(html, /src="\/store-badges\/app-store\.svg" alt="Download on the App Store"/);
+    assert.match(html, /src="\/store-badges\/play-store-badge\.png" alt="Get it on Google Play"/);
+    assert.match(html, /rel="icon" type="image\/x-icon" href="\/favicon\.ico"/);
+    assert.doesNotMatch(html, /\.android\s*\{/);
     assert.doesNotMatch(html, /<script/i);
   });
 }
@@ -190,12 +194,30 @@ test('production uses the custom domain and staging cannot claim it', () => {
 });
 
 test('the social preview is a real 1200x630 PNG within the sharing size budget', () => {
-  const png = readFileSync(new URL('./assets/social/app-invite-v2.png', import.meta.url));
+  const png = readFileSync(new URL('./assets/social/app-invite-v3.png', import.meta.url));
   assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
   assert.equal(png.readUInt32BE(16), 1200);
   assert.equal(png.readUInt32BE(20), 630);
   assert.ok(png.length <= 500_000, `Preview is too large: ${png.length} bytes`);
   const headers = readFileSync(new URL('./assets/_headers', import.meta.url), 'utf8');
-  assert.match(headers, /^\/social\/app-invite-v2\.png/m);
+  assert.match(headers, /^\/social\/app-invite-v3\.png/m);
   assert.match(headers, /Cache-Control: public, max-age=31536000, immutable/);
+});
+
+test('the neutral store badges reuse the website assets without recolouring', () => {
+  for (const name of ['app-store.svg', 'play-store-badge.png']) {
+    const copied = readFileSync(new URL(`./assets/store-badges/${name}`, import.meta.url));
+    const original = readFileSync(new URL(`../../public/store-badges/${name}`, import.meta.url));
+    assert.deepEqual(copied, original);
+  }
+});
+
+test('the Go favicon is a valid multi-resolution ICO with a revalidating cache policy', () => {
+  const icon = readFileSync(new URL('./assets/favicon.ico', import.meta.url));
+  assert.equal(icon.readUInt16LE(0), 0);
+  assert.equal(icon.readUInt16LE(2), 1);
+  assert.ok(icon.readUInt16LE(4) > 0);
+  assert.ok(icon.length > 6 + icon.readUInt16LE(4) * 16);
+  const headers = readFileSync(new URL('./assets/_headers', import.meta.url), 'utf8');
+  assert.match(headers, /\/favicon\.ico\n  Content-Type: image\/x-icon\n  Cache-Control: public, max-age=86400, must-revalidate/);
 });
