@@ -8,9 +8,9 @@ applyTo: "**"
 ## Coordinated branches
 
 - Identify every repository involved in the task. Leave unrelated repositories unchanged.
-- Before implementation, fetch the latest `staging` and create the same descriptive feature-branch name from `origin/staging` in every involved repository. Reuse an existing task branch only when it belongs to the same task.
+- Use `local` -> `staging` -> `main`. Fetch before implementation and switch involved repositories to `local`. Create a missing branch from `origin/local`, otherwise `origin/staging`; fast-forward existing branches only when safe, never reset local work. Optional coordinated feature branches start from and return to `local`.
 - Do not implement directly on `staging` or `main`. Preserve existing local work; ask before resolving conflicting branch or worktree state.
-- Complete and validate the changes across all involved repositories, then merge each feature branch into `staging` through the repository's required review, checks, and branch protections.
+- Complete and validate changes on `local`, then promote `local` to `staging` through regular PRs, required review, checks, and branch protections. Preserve merge history. Sync release/hotfix changes back through `staging` to `local` with non-destructive merges. Never promote local data, credentials, or emulator settings.
 - For a production release, promote `staging` to `main` through the existing release process. The actual branch names are lowercase `staging` and `main`.
 
 ## Cumulative version updates
