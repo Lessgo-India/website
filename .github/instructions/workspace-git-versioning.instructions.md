@@ -10,7 +10,8 @@ applyTo: "**"
 - Identify every repository involved in the task. Leave unrelated repositories unchanged.
 - Use `local` -> `staging` -> `main`. Fetch before implementation and switch involved repositories to `local`. Create a missing branch from `origin/local`, otherwise `origin/staging`; fast-forward existing branches only when safe, never reset local work. Optional coordinated feature branches start from and return to `local`.
 - Do not implement directly on `staging` or `main`. Preserve existing local work; ask before resolving conflicting branch or worktree state.
-- Complete and validate changes on `local`, then promote `local` to `staging` through regular PRs, required review, checks, and branch protections. Preserve merge history. Sync release/hotfix changes back through `staging` to `local` with non-destructive merges. Never promote local data, credentials, or emulator settings.
+- Complete and validate changes on `local`, then promote `local` to `staging` through regular PRs, required review, checks, and branch protections. Preserve merge history. Sync release/hotfix changes back through `staging` to `local` with non-destructive merges.
+- Never commit or push local-specific changes to any branch, including `local`: machine, LAN, or emulator settings and workarounds, local data, credentials, or other development-only changes. Keep them uncommitted or in ignored files, stage files explicitly, and review the staged diff before every commit and push. If a pushed branch already contains such a change, remove it from the branch before promotion and keep it only on the developer's machine.
 - For a production release, promote `staging` to `main` through the existing release process. The actual branch names are lowercase `staging` and `main`.
 
 ## Cumulative version updates
