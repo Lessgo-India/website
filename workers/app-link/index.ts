@@ -7,7 +7,7 @@ type StoreField = 'ANDROID_APP_URL' | 'IOS_APP_URL';
 
 const APP_LINK = 'https://go.lessgo.in/invite';
 const LOGO = 'https://lessgo-asset.s3.ap-south-1.amazonaws.com/images/logo.png';
-const PREVIEW_IMAGE_PATH = '/social/app-invite-v3.png';
+const PREVIEW_IMAGE_PATH = '/social/app-invite-v4.png';
 const PREVIEW_IMAGE = `https://go.lessgo.in${PREVIEW_IMAGE_PATH}`;
 const PREVIEW_ALT = 'Fun is on you. Managing is on us. Hangouts made easy with Lessgo.';
 const PREVIEW_AGENT = /bot|crawler|spider|facebookexternalhit|facebot|bingpreview|SkypeUriPreview|^WhatsApp\//i;
@@ -50,7 +50,7 @@ function validateStoreUrl(value: string | undefined, field: StoreField): string 
       && url.searchParams.getAll('id').length === 1
       && url.searchParams.get('id') === 'com.lessgo.india'
     : url.hostname === 'apps.apple.com'
-      && /^\/(?:[a-z]{2}\/)?app\/(?:[^/]+\/)?id\d+\/?$/i.test(url.pathname);
+      && /^\/(?:[a-z]{2}\/)?app\/(?:[^/]+\/)?id6812147102\/?$/i.test(url.pathname);
 
   if (url.protocol !== 'https:' || url.username || url.password || url.port || url.hash || !validListing) {
     throw new StoreConfigurationError(field);
