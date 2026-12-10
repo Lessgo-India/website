@@ -163,15 +163,17 @@ a destination or enter the page.
 
 The fresh `/invite` URL avoids messaging-app caches of the old logo preview;
 already-sent messages can retain their cached cards. The versioned
-[1200x630 PNG](workers/app-link/assets/social/app-invite-v3.png) uses the app's
+[1200x630 PNG](workers/app-link/assets/social/app-invite-v4.png) uses the app's
 Outfit/Inter typography and domain colours. It is served as a static Worker
 asset before platform routing, so an Android image request cannot be redirected
 to Google Play. The image has an immutable cache policy; change its filename
-and metadata together when publishing a new image.
+and metadata together when publishing a new image. Earlier versions stay
+published for previews that still reference them.
 
 The banner and landing controls reuse the website's official, unmodified
-App Store/Google Play badges on neutral backgrounds. An unpublished iOS store
-keeps its badge non-clickable and explicitly marked "Coming soon".
+App Store/Google Play badges on neutral backgrounds, and both link to the live
+listings. If the iOS binding is ever empty, its badge falls back to a
+non-clickable state explicitly marked "Coming soon" instead of a broken link.
 The Go endpoint also serves the same multi-resolution favicon as the website
 at `/favicon.ico`, with a matching icon link and Apple touch icon.
 
@@ -197,12 +199,15 @@ npm run dev
 ```
 
 Store URLs are public bindings in [wrangler.json](workers/app-link/wrangler.json).
-`ANDROID_APP_URL` must be the HTTPS Google Play listing for `com.lessgo.india`.
-`IOS_APP_URL` may be empty **only while iOS is unpublished**; the page then
-explicitly says "Coming soon" instead of redirecting to a broken listing. Set
-both production and staging bindings to the confirmed public App Store URL
-when it launches. The Next.js site's separate `NEXT_PUBLIC_IOS_APP_URL` must
-also be updated so its store badges stay consistent.
+`ANDROID_APP_URL` must be the HTTPS Google Play listing for `com.lessgo.india`,
+and `IOS_APP_URL` the HTTPS App Store listing for app ID `6812147102`
+(`https://apps.apple.com/in/app/lessgo-hangouts-made-easy/id6812147102`).
+Production and staging use the same bindings, and the tests require both to
+match the live listings. An empty `IOS_APP_URL` is only a safety fallback: iOS
+visitors then get the branded page with an explicit "Coming soon" badge instead
+of a broken redirect. The Next.js site's store badges, structured data and
+Safari Smart App Banner read the same listings from `web/lib/config.ts`; change
+both places together.
 
 Deployment:
 
@@ -217,7 +222,7 @@ Deployment:
    record and HTTPS certificate. Do not create a CNAME to `workers.dev` or
    overwrite an existing hostname without checking its owner.
 4. Verify an Android request returns `302` to Google Play, an iOS request
-   returns `302` only when its public listing is configured, and desktop and
+   returns `302` to the App Store listing, and desktop and
    preview requests return the branded HTML. Check `Cache-Control: no-store`.
 5. Publish the endpoint before distributing the mobile app update that uses it.
 
@@ -344,9 +349,8 @@ components, so adding Hindi later is a config change rather than a rewrite.
 - [ ] Set the server-only `MONGODB_URL` and optional `MONGODB_DB`. Until MongoDB
       is configured, the signup form honestly tells visitors to email instead
       of silently dropping their address.
-- [ ] Add `NEXT_PUBLIC_IOS_APP_URL` when the App Store listing is live. The
-      Google Play product page is configured in `web/lib/config.ts`, and store
-      badges activate independently.
+- [x] Link the live App Store and Google Play listings. Both are configured in
+      `web/lib/config.ts` and the `go.lessgo.in` Worker bindings.
 - [ ] Set `NEXT_PUBLIC_SITE_URL` so canonicals, OG tags and the sitemap resolve.
 
 ## 📄 License

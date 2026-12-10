@@ -11,7 +11,8 @@ export const SITE_NAME = 'Lessgo';
 
 export const ANDROID_APP_URL =
   'https://play.google.com/store/apps/details?id=com.lessgo.india&pcampaignid=web_share';
-export const IOS_APP_URL = process.env.NEXT_PUBLIC_IOS_APP_URL || '';
+export const IOS_APP_STORE_ID = '6812147102';
+export const IOS_APP_URL = `https://apps.apple.com/in/app/lessgo-hangouts-made-easy/id${IOS_APP_STORE_ID}`;
 
 export const firebaseConfig = {
   apiKey: process.env.NEXT_PUBLIC_FIREBASE_API_KEY ?? '',

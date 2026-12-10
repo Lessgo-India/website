@@ -2,9 +2,10 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { mock, test } from 'node:test';
 import worker from './index.ts';
+import { IOS_APP_URL as WEBSITE_IOS_URL } from '../../web/lib/config.ts';
 
 const ANDROID_URL = 'https://play.google.com/store/apps/details?id=com.lessgo.india';
-const IOS_URL = 'https://apps.apple.com/in/app/lessgo/id6812147102';
+const IOS_URL = 'https://apps.apple.com/in/app/lessgo-hangouts-made-easy/id6812147102';
 const env = { ANDROID_APP_URL: ANDROID_URL, IOS_APP_URL: IOS_URL };
 
 function request(userAgent = '', { path = '/invite', method = 'GET', platform } = {}) {
@@ -66,11 +67,11 @@ for (const userAgent of [
     assert.ok(html.includes(`href="${IOS_URL}"`));
     assert.match(html, /property="og:url" content="https:\/\/go\.lessgo\.in\/invite"/);
     assert.match(html, /property="og:title" content="Fun is on you\. Managing is on us\."/);
-    assert.match(html, /property="og:image" content="https:\/\/go\.lessgo\.in\/social\/app-invite-v3\.png"/);
+    assert.match(html, /property="og:image" content="https:\/\/go\.lessgo\.in\/social\/app-invite-v4\.png"/);
     assert.match(html, /property="og:image:width" content="1200"/);
     assert.match(html, /property="og:image:height" content="630"/);
     assert.match(html, /name="twitter:card" content="summary_large_image"/);
-    assert.match(html, /class="poster" src="\/social\/app-invite-v3\.png"/);
+    assert.match(html, /class="poster" src="\/social\/app-invite-v4\.png"/);
     assert.match(html, /src="\/store-badges\/app-store\.svg" alt="Download on the App Store"/);
     assert.match(html, /src="\/store-badges\/play-store-badge\.png" alt="Get it on Google Play"/);
     assert.match(html, /rel="icon" type="image\/x-icon" href="\/favicon\.ico"/);
@@ -118,6 +119,8 @@ for (const [field, value] of [
   ['ANDROID_APP_URL', 'https://secret@play.google.com/store/apps/details?id=com.lessgo.india'],
   ['IOS_APP_URL', 'https://example.com/app/id6812147102'],
   ['IOS_APP_URL', 'https://apps.apple.com/not-a-listing'],
+  ['IOS_APP_URL', 'https://apps.apple.com/in/app/lessgo-hangouts-made-easy/id1234567890'],
+  ['IOS_APP_URL', 'http://apps.apple.com/in/app/lessgo-hangouts-made-easy/id6812147102'],
   ['IOS_APP_URL', 'javascript:alert(1)'],
   ['IOS_APP_URL', null],
   ['IOS_APP_URL', 123],
@@ -183,24 +186,24 @@ test('production uses the custom domain and staging cannot claim it', () => {
   assert.deepEqual(config.env.staging.routes, []);
   assert.equal(config.env.staging.workers_dev, true);
   assert.equal(config.vars.ANDROID_APP_URL, ANDROID_URL);
+  assert.equal(config.vars.IOS_APP_URL, IOS_URL);
+  assert.equal(config.vars.IOS_APP_URL, WEBSITE_IOS_URL);
   const ios = worker.fetch(request('iPhone'), config.vars);
-  assert.equal(ios.status, config.vars.IOS_APP_URL?.trim() ? 302 : 200);
-  if (ios.status === 302) {
-    assert.equal(ios.headers.get('Location'), new URL(config.vars.IOS_APP_URL).href);
-  }
+  assert.equal(ios.status, 302);
+  assert.equal(ios.headers.get('Location'), IOS_URL);
   assert.deepEqual(config.env.staging.vars, config.vars);
   assert.deepEqual(config.assets, { directory: './assets', run_worker_first: false });
   assert.deepEqual(config.env.staging.assets, config.assets);
 });
 
 test('the social preview is a real 1200x630 PNG within the sharing size budget', () => {
-  const png = readFileSync(new URL('./assets/social/app-invite-v3.png', import.meta.url));
+  const png = readFileSync(new URL('./assets/social/app-invite-v4.png', import.meta.url));
   assert.deepEqual([...png.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
   assert.equal(png.readUInt32BE(16), 1200);
   assert.equal(png.readUInt32BE(20), 630);
   assert.ok(png.length <= 500_000, `Preview is too large: ${png.length} bytes`);
   const headers = readFileSync(new URL('./assets/_headers', import.meta.url), 'utf8');
-  assert.match(headers, /^\/social\/app-invite-v3\.png/m);
+  assert.match(headers, /^\/social\/app-invite-v4\.png/m);
   assert.match(headers, /Cache-Control: public, max-age=31536000, immutable/);
 });
 

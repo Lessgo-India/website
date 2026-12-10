@@ -3,12 +3,14 @@ import { cache } from 'react';
 import { CalendarDays, MapPin } from 'lucide-react';
 import { getEventPreview } from '@web/lib/api';
 import { eventTypeLabel, formatEventWhen } from '@web/lib/format';
-import { SITE_NAME } from '@web/lib/config';
+import { IOS_APP_STORE_ID, SITE_NAME } from '@web/lib/config';
 import AppHeader from '@web/components/AppHeader';
 import EventClient from '@web/components/EventClient';
 
 // Next 15+ passes route params as a promise.
 type PageProps = { params: Promise<{ id: string }> };
+
+const itunes = { appId: IOS_APP_STORE_ID };
 
 // Dedupe the public preview fetch between generateMetadata and the page render.
 const loadPreview = cache(async (id: string) => {
@@ -26,7 +28,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
   // (WhatsApp, iMessage) still need the OG tags, so only `robots` is locked.
   const robots = { index: false, follow: false };
   if (!preview || !preview.name) {
-    return { title: 'Event', description: `View this event on ${SITE_NAME}.`, robots };
+    return { title: 'Event', description: `View this event on ${SITE_NAME}.`, robots, itunes };
   }
   const when = formatEventWhen(preview.startDate, preview.endDate);
   const description =
@@ -38,6 +40,7 @@ export async function generateMetadata({ params }: PageProps): Promise<Metadata>
     title: preview.name,
     description,
     robots,
+    itunes,
     openGraph: {
       title: preview.name,
       description,

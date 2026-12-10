@@ -3,7 +3,6 @@ import { Aurora } from '@ui/Aurora';
 import { Spotlight } from '@ui/Spotlight';
 import { Container } from '@ui/Section';
 import { Reveal } from '@ui/Reveal';
-import { EarlyAccessForm } from '@ui/EarlyAccessForm';
 import { StoreBadges } from '@ui/StoreBadges';
 
 export function FinalCta() {
@@ -20,11 +19,7 @@ export function FinalCta() {
             </h2>
             <p className="mt-5 text-base text-ink-muted sm:text-lg">{finalCta.body}</p>
 
-            <div className="mt-9">
-              <EarlyAccessForm source="home-final" />
-            </div>
-
-            <div className="mt-8 flex justify-center">
+            <div className="mt-9 flex justify-center">
               <StoreBadges />
             </div>
 

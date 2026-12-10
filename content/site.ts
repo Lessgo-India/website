@@ -18,11 +18,11 @@ export const nav = {
     { label: 'How it works', href: '/#events' },
     { label: 'Help', href: '/help' },
   ],
-  cta: { label: 'Get launch updates', href: '/download' },
+  cta: { label: 'Get the app', href: '/download' },
 } as const;
 
 export const hero = {
-  eyebrow: 'Launching in India',
+  eyebrow: 'Now live in India',
   headlineLead: 'Party is on you.',
   headlineAccent: 'Managing is on us.',
   subhead:
@@ -32,11 +32,11 @@ export const hero = {
 
 export const productStory = {
   intro: {
-    eyebrow: 'The social planning app · Launching in India',
+    eyebrow: 'The social planning app · Now live in India',
     title: 'Lessgo',
     headline: 'Make the plan. Live the night.',
     body: 'One place to turn the first “we should do something” into an invite, an RSVP, a shared bill, and a memory worth keeping.',
-    primaryCta: 'Get launch updates',
+    primaryCta: 'Get the app',
     secondaryCta: 'Explore the app',
     trust: ['Plan together', 'RSVP in a tap', 'Split fairly', 'Friends only'],
   },
@@ -253,7 +253,8 @@ export const faq = [
   },
   {
     q: 'Which platforms is Lessgo on?',
-    a: 'Lessgo is a native app for Android and iOS, plus a lightweight web view for shared event links. The store releases are launching in India — join the list and we will send you the download links when they are live.',
+    a: 'Lessgo is a native app for Android and iOS, plus a lightweight web view for shared event links. Download it free from the App Store or Google Play in India.',
+    link: { label: 'Get the app', href: '/download' },
   },
   {
     q: 'Is there a minimum age?',
@@ -310,8 +311,8 @@ export const changelog = [
 ] as const;
 
 export const finalCta = {  headline: 'Your next plan is one tap away.',
-  body: 'Join the launch list and get the Lessgo store links when they go live.',
-  cta: 'Get launch updates',
+  body: 'Download Lessgo free from the App Store or Google Play.',
+  cta: 'Get the app',
   reassure: 'Free to start · No ads · Your contacts stay yours',
 } as const;
 
@@ -346,8 +347,8 @@ export const notFound = {
     { icon: 'help', label: 'Help & FAQ', body: 'Answers to the usual questions.', href: '/help' },
     {
       icon: 'download',
-      label: 'Get launch updates',
-      body: 'Get the store links when they go live.',
+      label: 'Get the app',
+      body: 'Download Lessgo from the App Store or Google Play.',
       href: '/download',
     },
   ],

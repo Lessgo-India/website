@@ -4,7 +4,7 @@ import { dirname, relative, resolve, sep } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 
-import { changelog, faq, features, footer, hero, nav } from './site.ts';
+import { changelog, faq, features, finalCta, footer, hero, nav, notFound, productStory } from './site.ts';
 import { isInternalToolPath } from '../web/lib/internalRoutes.ts';
 
 const appDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '../app');
@@ -96,4 +96,12 @@ test('payment copy uses Payment Address instead of UPI', () => {
 
 test('hero trust points omit Made in India', () => {
   assert.equal(hero.trust.includes('Made in India'), false);
+});
+
+test('download copy points to the live store listings, not a launch waitlist', () => {
+  const downloadContent = JSON.stringify({ nav, hero, productStory, faq, finalCta, notFound });
+
+  assert.doesNotMatch(downloadContent, /launch updates|launching|when they (?:are|go) live/i);
+  assert.match(JSON.stringify(faq), /App Store/);
+  assert.match(JSON.stringify(faq), /Google Play/);
 });

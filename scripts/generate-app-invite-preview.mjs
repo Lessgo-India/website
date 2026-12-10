@@ -4,7 +4,7 @@ import { ImageResponse } from 'next/og.js';
 
 const width = 1200;
 const height = 630;
-const output = new URL('../workers/app-link/assets/social/app-invite-v3.png', import.meta.url);
+const output = new URL('../workers/app-link/assets/social/app-invite-v4.png', import.meta.url);
 const colors = {
   bg: '#121110',
   ink: '#F5F2EC',
@@ -86,7 +86,6 @@ const artwork = div({
     createElement('img', { src: `data:image/svg+xml;base64,${appStoreBadge.toString('base64')}`, width: 168, height: 56 }),
     createElement('img', { src: `data:image/png;base64,${playStoreBadge.toString('base64')}`, width: 188, height: 56 }),
   ),
-  at(63, 585, { fontFamily: 'Inter', fontWeight: 400, fontSize: 12, color: colors.muted }, 'iOS coming soon'),
   at(463, 543, {}, text('go.lessgo.in/invite', { fontSize: 21, letterSpacing: -0.5 })),
   at(898, 58, {
     width: 233, height: 60, alignItems: 'center', justifyContent: 'center',
