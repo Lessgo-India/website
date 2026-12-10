@@ -1,10 +1,9 @@
 import type { Metadata } from 'next';
-import { Bell, Rocket, Smartphone } from 'lucide-react';
+import { Download, Rocket, Smartphone } from 'lucide-react';
 import { SITE_URL } from '@web/lib/config';
 import { Container, Section } from '@ui/Section';
 import { Reveal } from '@ui/Reveal';
 import { PageHeader } from '@ui/PageHeader';
-import { EarlyAccessForm } from '@ui/EarlyAccessForm';
 import { StoreBadges } from '@ui/StoreBadges';
 import { JsonLd, appSchema, breadcrumbSchema } from '@ui/JsonLd';
 import { AppScreenshot } from '@ui/phone/AppScreenshot';
@@ -13,21 +12,21 @@ import { PhoneFrame } from '@ui/phone/PhoneFrame';
 const url = SITE_URL || 'https://lessgo.com';
 
 export const metadata: Metadata = {
-  title: 'Get Lessgo — launch updates',
+  title: 'Download Lessgo for iPhone and Android',
   description:
-    'Lessgo is launching on Android and iOS in India. Join the list and we will send you the store links when they are live.',
+    'Lessgo is free on the App Store and Google Play in India. Plan hangouts, collect RSVPs and split expenses with the friends already in your phone.',
   alternates: { canonical: '/download' },
 };
 
 const NEXT_STEPS = [
   {
-    icon: Bell,
-    title: 'We email you once',
-    body: 'One message the day your platform opens up. No drip campaign, no newsletter you did not ask for.',
+    icon: Download,
+    title: 'Download the app',
+    body: 'Get Lessgo free from the App Store on iPhone or Google Play on Android.',
   },
   {
     icon: Smartphone,
-    title: 'Install and verify',
+    title: 'Verify your number',
     body: 'Sign in with your phone number and a six-digit code. No password to forget.',
   },
   {
@@ -49,27 +48,22 @@ export default function DownloadPage() {
       />
 
       <PageHeader
-        eyebrow="Launching in India"
+        eyebrow="Now live in India"
         title={
           <>
-            Be first in when <span className="text-gradient">Lessgo opens up</span>.
+            Get Lessgo on <span className="text-gradient">your phone</span>.
           </>
         }
-        body="Lessgo is launching on Android and iOS in India. Leave your email and we will send you the store links when they are live."
+        body="Lessgo is free on the App Store and Google Play in India. Download it, verify your number and start your first plan in about a minute."
       >
-        <div className="max-w-lg">
-          <EarlyAccessForm source="download-page" />
-        </div>
-        <div className="mt-8">
-          <StoreBadges />
-        </div>
+        <StoreBadges />
       </PageHeader>
 
       <Section tone="raised">
         <Container>
           <div className="grid items-center gap-14 lg:grid-cols-[1fr_auto] lg:gap-20">
             <div>
-              <h2 className="text-[1.75rem] font-bold sm:text-[2.15rem]">What happens next</h2>
+              <h2 className="text-[1.75rem] font-bold sm:text-[2.15rem]">How to get started</h2>
               <ol className="mt-9 space-y-8">
                 {NEXT_STEPS.map(({ icon: Icon, title, body }, i) => (
                   <Reveal as="li" key={title} delay={i * 90} className="flex gap-5">

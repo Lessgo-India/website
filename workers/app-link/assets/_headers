@@ -8,6 +8,11 @@
   X-Content-Type-Options: nosniff
   Referrer-Policy: no-referrer
 
+/social/app-invite-v4.png
+  Cache-Control: public, max-age=31536000, immutable
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: no-referrer
+
 /store-badges/*
   Cache-Control: public, max-age=86400, must-revalidate
   X-Content-Type-Options: nosniff

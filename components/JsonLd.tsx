@@ -1,4 +1,5 @@
 import { faq, site } from '@content/site';
+import { ANDROID_APP_URL, IOS_APP_URL } from '@web/lib/config';
 
 /** Renders a JSON-LD block. Data is authored in this repo, never user input. */
 export function JsonLd({ data }: { data: Record<string, unknown> }) {
@@ -39,6 +40,7 @@ export function appSchema(siteUrl: string) {
     url: siteUrl,
     applicationCategory: 'SocialNetworkingApplication',
     operatingSystem: 'Android, iOS',
+    sameAs: [IOS_APP_URL, ANDROID_APP_URL],
     description:
       'Plan hangouts, collect RSVPs, split expenses and settle up — all with the friends already in your phone.',
     offers: { '@type': 'Offer', price: '0', priceCurrency: 'INR' },
