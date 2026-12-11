@@ -20,11 +20,12 @@ import {
   type ConfirmationResult,
   type User,
 } from './firebase';
+import { userIdFromE164 } from './phoneNumber';
 
 type AuthState = {
   ready: boolean;
   user: User | null;
-  userId: string | null; // 10-digit phone == gateway identity
+  userId: string | null; // phone-derived user id == gateway identity (web/lib/phoneNumber.ts)
   configured: boolean;
   sendOtp: (e164Phone: string, containerId: string) => Promise<ConfirmationResult>;
   getToken: (forceRefresh?: boolean) => Promise<string | null>;
@@ -42,10 +43,7 @@ export class AuthIdentityChangedError extends Error {
 const AuthContext = createContext<AuthState | null>(null);
 
 function phoneToUserId(user: User | null): string | null {
-  const phone = user?.phoneNumber ?? null;
-  if (!phone) return null;
-  const digits = phone.replace(/\D/g, '');
-  return digits.length >= 10 ? digits.slice(-10) : null;
+  return userIdFromE164(user?.phoneNumber);
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {

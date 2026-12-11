@@ -5,6 +5,7 @@ import { useRouter, useSearchParams } from 'next/navigation';
 import { Loader2, RefreshCw } from 'lucide-react';
 import { track } from '@ui/analytics';
 import { useAuth } from '@web/lib/auth';
+import { DEFAULT_COUNTRY, regionForUserId } from '@web/lib/phoneNumber';
 import {
   avatarUrlForIndex,
   createProfile,
@@ -125,7 +126,17 @@ function OnboardingInner() {
       const dpUrl = customFile
         ? await uploadProfileImage(userId, customFile, getToken)
         : avatarUrlForIndex(avatarIndex);
-      await createProfile({ userId, name: name.trim(), dob, gender, dpUrl }, getToken);
+      await createProfile(
+        {
+          userId,
+          name: name.trim(),
+          dob,
+          gender,
+          dpUrl,
+          regionCode: regionForUserId(userId) ?? DEFAULT_COUNTRY,
+        },
+        getToken,
+      );
       track('web_signup_completed');
       goNext();
     } catch (e) {
