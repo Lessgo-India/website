@@ -1,29 +1,44 @@
 'use client';
 
-import { useCallback, useEffect, useState, type ReactNode, type Ref } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode, type Ref } from 'react';
 import Link from 'next/link';
-import { AlertTriangle, ArrowLeft, Check, Copy, Loader2 } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, Check, ChevronDown, Copy, Loader2 } from 'lucide-react';
 import { track } from '@ui/analytics';
 import { useAuth } from '@web/lib/auth';
+import { COUNTRY_OPTIONS } from '@web/lib/countries';
 import { resetRecaptcha, type ConfirmationResult } from '@web/lib/firebase';
+import {
+  DEFAULT_COUNTRY,
+  formatPhoneForDisplay,
+  phoneInputToE164,
+  phonePlaceholder,
+  splitInternationalInput,
+  type CountryCode,
+} from '@web/lib/phoneNumber';
 import { detectPlatform, isInAppBrowser, type Platform } from '@web/lib/platform';
 import { OtpArt, PhoneArt } from '@web/components/AuthArt';
 
 const RECAPTCHA_ID = 'lessgo-recaptcha';
 const RESEND_SECONDS = 30;
-const INDIA_COUNTRY_CODE = '+91';
+const MAX_PHONE_DIGITS = 15;
 
-function normaliseIndianPhoneInput(raw: string): string {
-  const digits = raw.replace(/\D/g, '');
-  if (digits.length === 12 && digits.startsWith('91')) return digits.slice(2);
-  if (digits.length === 11 && digits.startsWith('0')) return digits.slice(1);
-  return digits.slice(0, 10);
+/** Digits typed for the chosen country, or "+…" while an international number is typed by hand. */
+function readPhoneInput(raw: string): { phone: string; country?: CountryCode } {
+  if (/^\s*(\+|00)/.test(raw)) {
+    const international = splitInternationalInput(raw);
+    if (international) return { phone: international.national, country: international.country };
+    return { phone: `+${raw.replace(/\D/g, '').replace(/^00/, '')}`.slice(0, MAX_PHONE_DIGITS + 1) };
+  }
+  return { phone: raw.replace(/\D/g, '').slice(0, MAX_PHONE_DIGITS) };
 }
 
 // Firebase's raw messages ("FirebaseError: auth/…") are not for guests.
 function readableAuthError(err: unknown): string {
   const code = (err as { code?: string })?.code ?? '';
   if (code.includes('invalid-phone-number')) return 'That phone number doesn’t look right.';
+  // Phone sign-in is enabled; Firebase rejects numbers outside the SMS regions.
+  if (code.includes('operation-not-allowed'))
+    return 'Lessgo isn’t available for phone numbers from this country yet.';
   if (code.includes('too-many-requests'))
     return 'Too many attempts. Please wait a few minutes and try again.';
   if (code.includes('quota-exceeded')) return 'We can’t send codes right now. Please try later.';
@@ -60,7 +75,14 @@ export default function OtpAuth({
   const Heading = headingLevel;
   const { sendOtp, configured } = useAuth();
   const [step, setStep] = useState<'phone' | 'otp'>('phone');
+  const [country, setCountry] = useState<CountryCode>(DEFAULT_COUNTRY);
   const [phone, setPhone] = useState('');
+  const e164 = useMemo(
+    () => (phone.startsWith('+') ? null : phoneInputToE164(phone, country)),
+    [country, phone],
+  );
+  const callingCode =
+    COUNTRY_OPTIONS.find((option) => option.code === country)?.callingCode ?? '';
   const [code, setCode] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -94,13 +116,13 @@ export default function OtpAuth({
   const send = useCallback(
     async (isResend = false) => {
       setError(null);
-      if (!/^\d{10}$/.test(phone)) {
-        setError('Enter a valid 10-digit phone number.');
+      if (!e164) {
+        setError('Enter a valid phone number for the selected country.');
         return;
       }
       setBusy(true);
       try {
-        const result = await sendOtp(`${INDIA_COUNTRY_CODE}${phone}`, RECAPTCHA_ID);
+        const result = await sendOtp(e164, RECAPTCHA_ID);
         setConfirmation(result);
         setStep('otp');
         setCooldown(RESEND_SECONDS);
@@ -115,7 +137,7 @@ export default function OtpAuth({
         setBusy(false);
       }
     },
-    [phone, sendOtp, trackMilestones],
+    [e164, sendOtp, trackMilestones],
   );
 
   const verify = useCallback(async () => {
@@ -192,23 +214,39 @@ export default function OtpAuth({
               Phone number
             </label>
             <div className="flex min-h-[52px] overflow-hidden rounded-lg border border-line-strong bg-bg-elev text-base text-ink focus-within:border-transparent focus-within:ring-2 focus-within:ring-profile">
-              <span
-                id="lessgo-phone-prefix"
-                className="flex shrink-0 items-center border-r border-line px-4 font-semibold text-ink-muted"
-              >
-                {INDIA_COUNTRY_CODE}
-              </span>
+              <div className="relative flex shrink-0 items-center gap-1 border-r border-line px-3 font-semibold text-ink-muted">
+                <span id="lessgo-phone-prefix" aria-hidden="true">
+                  <span className="mr-1 text-xs font-medium text-ink-faint">{country}</span>
+                  {callingCode}
+                </span>
+                <ChevronDown className="h-4 w-4" aria-hidden="true" />
+                <select
+                  aria-label="Country"
+                  className="absolute inset-0 h-full w-full cursor-pointer opacity-0"
+                  value={country}
+                  onChange={(e) => setCountry(e.target.value as CountryCode)}
+                >
+                  {COUNTRY_OPTIONS.map((option) => (
+                    <option key={option.code} value={option.code}>
+                      {option.name} ({option.callingCode})
+                    </option>
+                  ))}
+                </select>
+              </div>
               <input
                 id="lessgo-phone"
                 type="tel"
-                inputMode="numeric"
-                autoComplete="tel-national"
+                inputMode="tel"
+                autoComplete="tel"
                 aria-describedby="lessgo-phone-prefix"
-                pattern="[0-9]{10}"
                 className="min-w-0 flex-1 bg-transparent px-4 text-base text-ink placeholder:text-ink-faint focus:outline-none"
-                placeholder="98765 43210"
+                placeholder={phonePlaceholder(country)}
                 value={phone}
-                onChange={(e) => setPhone(normaliseIndianPhoneInput(e.target.value))}
+                onChange={(e) => {
+                  const next = readPhoneInput(e.target.value);
+                  if (next.country) setCountry(next.country);
+                  setPhone(next.phone);
+                }}
                 onKeyDown={(e) => e.key === 'Enter' && void send()}
               />
             </div>
@@ -233,9 +271,7 @@ export default function OtpAuth({
         <>
           <p className="text-sm text-ink-muted">
             Enter the 6-digit code sent to{' '}
-            <span className="font-semibold text-ink">
-              {INDIA_COUNTRY_CODE} {phone.slice(0, 5)} {phone.slice(5)}
-            </span>
+            <span className="font-semibold text-ink">{e164 ? formatPhoneForDisplay(e164) : phone}</span>
             .
           </p>
           <input
