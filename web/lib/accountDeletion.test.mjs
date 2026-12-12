@@ -189,6 +189,13 @@ test('persists and restores every recovery phase while dropping unneeded private
   assert.equal(readAccountDeletionMarker(storage), null);
 });
 
+test('restores a deletion started by an account with an international number', () => {
+  const storage = memoryStorage();
+  const international = { ...preparing(), userId: '0014155552671' };
+  saveAccountDeletionMarker(international, storage);
+  assert.deepEqual(readAccountDeletionMarker(storage), international);
+});
+
 test('rejects corrupt stored data without including recovery credentials in the error', () => {
   const storage = memoryStorage();
   for (const raw of [

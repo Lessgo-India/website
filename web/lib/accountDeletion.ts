@@ -5,6 +5,8 @@ export const ACCOUNT_DELETION_STORAGE_KEY = 'lessgo.account-deletion-recovery.v1
 const UUID_PATTERN =
   /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const TOKEN_PATTERN = /^[0-9a-f]{64}$/;
+// Same as USER_ID_PATTERN in ./phoneNumber; kept local so node tests load this file alone.
+const USER_ID_PATTERN = /^(?:\d{10}|00\d{7,15})$/;
 const COMPONENTS = [
   'reports',
   'notifications',
@@ -110,7 +112,7 @@ function markerFrom(value: unknown): AccountDeletionMarker {
       jobId: value.jobId,
       firebaseUid: value.firebaseUid,
     };
-    if (value.phase === 'preparing' && typeof value.userId === 'string' && /^\d{10}$/.test(value.userId)) {
+    if (value.phase === 'preparing' && typeof value.userId === 'string' && USER_ID_PATTERN.test(value.userId)) {
       return { ...identity, phase: 'preparing', userId: value.userId };
     }
     if (value.phase === 'deleting' && typeof value.recoveryToken === 'string' && TOKEN_PATTERN.test(value.recoveryToken)) {
@@ -187,7 +189,7 @@ function waitForNextPoll(signal: AbortSignal): Promise<void> {
 
 export function createAccountDeletionWorkflow(request: DeletionRequest) {
   const prepare = async (userId: string, jobId: string, auth: TokenProvider, signal?: AbortSignal) => {
-    if (!/^\d{10}$/.test(userId) || !UUID_PATTERN.test(jobId)) {
+    if (!USER_ID_PATTERN.test(userId) || !UUID_PATTERN.test(jobId)) {
       throw new Error('The account deletion identity could not be verified.');
     }
     const data = await request<unknown>(`/users/${userId}/account-deletion`, {

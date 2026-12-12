@@ -18,6 +18,7 @@ import {
 } from '@web/lib/accountDeletion';
 import { AuthIdentityChangedError, useAuth } from '@web/lib/auth';
 import { getFirebaseAuth } from '@web/lib/firebase';
+import { formatPhoneForDisplay, userIdToE164 } from '@web/lib/phoneNumber';
 import { newIdempotencyKey } from '@web/lib/partner/idempotency';
 import OtpAuth from '@web/components/OtpAuth';
 
@@ -37,7 +38,9 @@ type Phase =
 const PRIVACY_EMAIL = 'privacy@lessgo.in';
 
 function maskedPhone(userId: string): string {
-  return `+91 •••••• ${userId.slice(-4)}`;
+  const e164 = userIdToE164(userId) ?? '';
+  const callingCode = e164 ? formatPhoneForDisplay(e164).split(' ')[0] : '';
+  return `${callingCode} •••••• ${userId.slice(-4)}`.trim();
 }
 
 export default function DeleteAccountFlow() {
