@@ -226,7 +226,15 @@ export interface VenueSession {
   start: string;
 }
 
-export type VenueApproval = 'instant' | 'manual';
+/**
+ * How new bookings are handled — a standing setting per outlet that a date
+ * override can change for one day:
+ * instant — accepted automatically (pending only while an advance is due)
+ * manual  — wait for the partner to accept or decline
+ * decline — declined automatically on arrival; the partner can still
+ *           "accept" one anyway while its slot is free
+ */
+export type VenueApproval = 'instant' | 'manual' | 'decline';
 
 export interface VenueBookingRules {
   minPartySize: number;
@@ -237,7 +245,7 @@ export interface VenueBookingRules {
   maxAdvanceDays: number;
   /** Courts per slot booking / seats per seat booking. */
   maxUnitsPerBooking: number;
-  /** instant = confirmed at once (unless an advance is due); manual = the partner accepts. */
+  /** The outlet's standing setting; date overrides can change it for a day. */
   approval: VenueApproval;
   /** Free cancellation until this many hours before the start; null = no free cancellation. */
   freeCancellationHours: number | null;
@@ -271,7 +279,7 @@ export interface VenuePaymentSetup {
   advancePercentBp?: number;
 }
 
-/** A date the partner switched bookings off (or annotated). */
+/** A date the partner switched bookings off, or handles differently. */
 export interface VenueDateOverride {
   /** IST "YYYY-MM-DD". */
   date: string;
@@ -279,6 +287,8 @@ export interface VenueDateOverride {
   closed: boolean;
   /** ≤ 120 characters, e.g. "Private event". */
   note: string;
+  /** Replaces the outlet's approval setting on this date. */
+  approval?: VenueApproval;
 }
 
 export interface VenueBookingSetup {
@@ -314,11 +324,12 @@ export interface VenueBookingSetupInput {
   payment: VenuePaymentSetup;
 }
 
-/** PUT /api/partner/booking-setup/:outletId/dates. */
+/** PUT /api/partner/booking-setup/:outletId/dates (closed and/or approval). */
 export interface VenueDateOverrideInput {
   date: string;
   closed: boolean;
   note?: string;
+  approval?: VenueApproval;
 }
 
 export interface PartnerBookingSetupOutlet {
@@ -374,6 +385,8 @@ export interface VenueAvailability {
   outletId: string;
   date: string;
   type: VenueBookingType;
+  /** How bookings on this date are handled (date override, else the outlet's setting). */
+  approval: VenueApproval;
   /** Something can still be booked on `date`. */
   open: boolean;
   closedReason?: VenueClosedReason;
@@ -386,11 +399,12 @@ export interface VenueAvailability {
 // ── Bookings ────────────────────────────────────────────────────────────────
 
 /**
- * pending   — waiting for the partner (manual approval) and/or the advance
+ * pending   — waiting for the partner (manual approval) and/or the advance;
+ *             there's no time limit, but it closes once its slot is over
  * confirmed — the partner accepted (or instant + nothing due)
- * declined  — the partner said no
+ * declined  — the partner said no, or the outlet declines automatically
  * cancelled — the guest or the partner cancelled
- * expired   — nobody acted in time (unpaid advance, unanswered request)
+ * expired   — still pending when its slot was over
  * completed — the partner checked the group in
  * no_show   — the partner marked that nobody came
  */
@@ -431,8 +445,12 @@ export interface VenueBookingOffer {
 
 export type VenueBookingActor = 'guest' | 'partner' | 'system';
 
-/** Partner actions on a booking (POST /api/partner/bookings/:id/actions). */
+/**
+ * Partner actions on a booking (POST /api/partner/bookings/:id/actions).
+ * accept: take an automatically declined booking anyway (slot still free).
+ */
 export type PartnerBookingAction =
+  | 'accept'
   | 'confirm'
   | 'decline'
   | 'verify_payment'
@@ -464,8 +482,10 @@ interface VenueBookingBase {
   notes: string;
   payment: VenueBookingPayment;
   offer?: VenueBookingOffer;
-  /** Pending bookings lapse at this instant unless someone acts. */
+  /** Pending bookings close at this instant (the end of the slot) unless someone acts. */
   holdExpiresAt?: string;
+  /** Declined automatically on arrival (the outlet or date declines bookings). */
+  autoDeclined?: boolean;
   createdAt: string;
   updatedAt: string;
   confirmedAt?: string;
@@ -477,10 +497,10 @@ interface VenueBookingBase {
 
 /** The partner's view (GET /api/partner/bookings…). */
 export interface PartnerVenueBooking extends VenueBookingBase {
-  /** "Ananya R." — never the phone number unless shared. */
+  /** "Ananya R.". */
   holderDisplayName: string;
-  /** Only when the guest chose to share it for this booking. */
-  holderPhone?: string;
+  /** The guest's 10-digit mobile — venues always get it for bookings. */
+  holderPhone: string;
   /** What the signed-in login can do now. */
   actions: PartnerBookingAction[];
 }

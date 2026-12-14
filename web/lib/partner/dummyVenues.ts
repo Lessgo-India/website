@@ -19,6 +19,7 @@ import type {
   PartnerOutlet,
   PartnerVenueBooking,
   PartnerVenueQuery,
+  VenueApproval,
   VenueAvailability,
   VenueAvailabilityOption,
   VenueBookingActor,
@@ -270,8 +271,11 @@ const PROFILE_SEEDS: Record<string, ProfileSeed> = {
 
 // ── Booking setups ──────────────────────────────────────────────────────────
 
+/** A date override `day` days from today: bookings off, or handled with another approval. */
+type DateSeed = { day: number; note: string } & ({ closed: true } | { approval: VenueApproval });
+
 type SetupFields = Omit<VenueBookingSetup, 'outletId' | 'sessions' | 'dayCheckIn' | 'dayCheckOut' | 'dateOverrides' | 'updatedAt'> &
-  Partial<Pick<VenueBookingSetup, 'sessions' | 'dayCheckIn' | 'dayCheckOut'>> & { closedDays?: [number, string][] };
+  Partial<Pick<VenueBookingSetup, 'sessions' | 'dayCheckIn' | 'dayCheckOut'>> & { dates?: DateSeed[] };
 
 const SETUP_SEEDS: Record<string, Record<string, SetupFields>> = {
   ptr_brew_bros: {
@@ -291,7 +295,7 @@ const SETUP_SEEDS: Record<string, Record<string, SetupFields>> = {
         bookingNote: 'Bigger group? Send us a query and we’ll join tables.',
       }),
       payment: { mode: 'free' },
-      closedDays: [[5, 'Private event — café closed']],
+      dates: [{ day: 5, closed: true, note: 'Private event — café closed' }],
     },
     out_brb_hsr: {
       enabled: true,
@@ -310,6 +314,10 @@ const SETUP_SEEDS: Record<string, Record<string, SetupFields>> = {
         bookingNote: 'We confirm requests within 2 hours, 9 am – 9 pm.',
       }),
       payment: { mode: 'upi_prepay', advanceType: 'percent', advancePercentBp: 5_000 },
+      dates: [
+        { day: 2, approval: 'decline', note: 'Staff training — not taking new bookings' },
+        { day: 6, approval: 'instant', note: 'Brunch pop-up — confirmed straight away' },
+      ],
     },
   },
   ptr_strike_zone: {
@@ -327,6 +335,7 @@ const SETUP_SEEDS: Record<string, Record<string, SetupFields>> = {
         houseRules: ['Bowling shoes are compulsory (free at the counter).', 'Up to 6 bowlers per lane, 8 on the VIP lane.'],
       }),
       payment: { mode: 'upi_prepay', advanceType: 'fixed', advanceMinor: 50_000 },
+      dates: [{ day: 3, approval: 'decline', note: 'League night — walk-ins only' }],
     },
     out_stz_thane: {
       enabled: false,
@@ -415,7 +424,7 @@ const PAYOUT_SEEDS: Record<string, Omit<VenuePayoutDetails, 'updatedAt'>> = {
 function seedSetups(partnerId: string, outlets: readonly PartnerOutlet[], now: number): Record<string, VenueBookingSetup> {
   const today = istDay(now);
   const setups: Record<string, VenueBookingSetup> = {};
-  for (const [outletId, { closedDays, ...fields }] of Object.entries(SETUP_SEEDS[partnerId] ?? {})) {
+  for (const [outletId, { dates, ...fields }] of Object.entries(SETUP_SEEDS[partnerId] ?? {})) {
     if (!outlets.some((outlet) => outlet.id === outletId)) continue;
     setups[outletId] = {
       outletId,
@@ -423,7 +432,12 @@ function seedSetups(partnerId: string, outlets: readonly PartnerOutlet[], now: n
       dayCheckIn: '',
       dayCheckOut: '',
       ...structuredClone(fields),
-      dateOverrides: (closedDays ?? []).map(([offset, note]) => ({ date: addDays(today, offset), closed: true, note })),
+      dateOverrides: (dates ?? []).map((seed) => ({
+        date: addDays(today, seed.day),
+        closed: 'closed' in seed,
+        note: seed.note,
+        ...('approval' in seed ? { approval: seed.approval } : {}),
+      })),
       updatedAt: hoursAgo(now, 6 * 24),
     };
   }
@@ -444,8 +458,13 @@ interface BookingSeed {
   /** Courts / seats; defaults to 1 (seats: the party size). */
   quantity?: number;
   status: VenueBookingStatus;
+  /** Declined on arrival because the outlet or the date declines bookings (status "declined"). */
+  autoDeclined?: true;
+  /** How it was handled when it came in; defaults to the date's / outlet's setting. */
+  approval?: VenueApproval;
   holder: string;
-  phone?: string;
+  /** Venues always get the guest's mobile for a booking. */
+  phone: string;
   notes?: string;
   /** upi_prepay: defaults to what the status implies. */
   paid?: Extract<VenuePaymentStatus, 'due' | 'submitted' | 'verified' | 'refund_due' | 'refunded'>;
@@ -458,38 +477,46 @@ interface BookingSeed {
 const BOOKING_SEEDS: Record<string, BookingSeed[]> = {
   ptr_brew_bros: [
     { outletId: 'out_brb_indiranagar', unitId: 'unt_brb_ind_4', day: 0, start: '18:30', partySize: 4, status: 'confirmed', holder: 'Ananya R.', phone: '9845012345', notes: 'Birthday — could you bring the cake out at 8?', offer: { campaignId: 'cmp_brew_bros_blr', label: '25% OFF' }, bookedHoursAgo: 30 },
-    { outletId: 'out_brb_indiranagar', unitId: 'unt_brb_ind_2', day: 0, start: '20:00', partySize: 2, status: 'confirmed', holder: 'Kabir S.', bookedHoursAgo: 5 },
+    { outletId: 'out_brb_indiranagar', unitId: 'unt_brb_ind_2', day: 0, start: '20:00', partySize: 2, status: 'confirmed', holder: 'Kabir S.', phone: '9811045678', bookedHoursAgo: 5 },
     { outletId: 'out_brb_indiranagar', unitId: 'unt_brb_ind_6', day: 1, start: '12:30', partySize: 6, status: 'confirmed', holder: 'Diya M.', phone: '9900112233', notes: 'Two of us are vegan.', offer: { campaignId: 'cmp_brew_bros_blr', label: '25% OFF' }, bookedHoursAgo: 20 },
-    { outletId: 'out_brb_indiranagar', unitId: 'unt_brb_ind_4', day: 3, start: '18:30', partySize: 3, status: 'confirmed', holder: 'Vihaan T.', bookedHoursAgo: 2 },
-    { outletId: 'out_brb_indiranagar', unitId: 'unt_brb_ind_4', day: -1, start: '20:00', partySize: 4, status: 'completed', holder: 'Myra J.', bookedHoursAgo: 52 },
-    { outletId: 'out_brb_indiranagar', unitId: 'unt_brb_ind_2', day: -2, start: '12:30', partySize: 2, status: 'no_show', holder: 'Aarav G.', bookedHoursAgo: 70 },
-    { outletId: 'out_brb_indiranagar', unitId: 'unt_brb_ind_6', day: -3, start: '20:00', partySize: 5, status: 'cancelled', holder: 'Saanvi B.', closedBy: 'guest', reason: 'Plans changed — sorry!', bookedHoursAgo: 120 },
+    { outletId: 'out_brb_indiranagar', unitId: 'unt_brb_ind_4', day: 3, start: '18:30', partySize: 3, status: 'confirmed', holder: 'Vihaan T.', phone: '9845098765', bookedHoursAgo: 2 },
+    { outletId: 'out_brb_indiranagar', unitId: 'unt_brb_ind_4', day: -1, start: '20:00', partySize: 4, status: 'completed', holder: 'Myra J.', phone: '9880023456', bookedHoursAgo: 52 },
+    { outletId: 'out_brb_indiranagar', unitId: 'unt_brb_ind_2', day: -2, start: '12:30', partySize: 2, status: 'no_show', holder: 'Aarav G.', phone: '9741234560', bookedHoursAgo: 70 },
+    { outletId: 'out_brb_indiranagar', unitId: 'unt_brb_ind_6', day: -3, start: '20:00', partySize: 5, status: 'cancelled', holder: 'Saanvi B.', phone: '9632145870', closedBy: 'guest', reason: 'Plans changed — sorry!', bookedHoursAgo: 120 },
     { outletId: 'out_brb_hsr', unitId: 'unt_brb_hsr_12', day: 0, start: '20:00', partySize: 10, status: 'pending', holder: 'Ira K.', phone: '9886011223', notes: 'Team farewell — could we have the table by the window?', paid: 'submitted', bookedHoursAgo: 3 },
-    { outletId: 'out_brb_hsr', unitId: 'unt_brb_hsr_4', day: 1, start: '20:00', partySize: 4, status: 'pending', holder: 'Neel P.', paid: 'due', bookedHoursAgo: 1 },
-    { outletId: 'out_brb_hsr', unitId: 'unt_brb_hsr_4', day: 4, start: '20:00', partySize: 3, status: 'confirmed', holder: 'Reyansh C.', bookedHoursAgo: 26 },
-    { outletId: 'out_brb_hsr', unitId: 'unt_brb_hsr_12', day: -1, start: '20:00', partySize: 8, status: 'cancelled', holder: 'Kabir S.', paid: 'refund_due', closedBy: 'partner', reason: 'Kitchen maintenance — we’re sorry for the trouble.', bookedHoursAgo: 96 },
-    { outletId: 'out_brb_hsr', unitId: 'unt_brb_hsr_4', day: 8, start: '18:00', partySize: 4, status: 'declined', holder: 'Ananya R.', closedBy: 'partner', reason: 'Fully booked for a private event that evening.', bookedHoursAgo: 10 },
-    { outletId: 'out_brb_hsr', unitId: 'unt_brb_hsr_4', day: -6, start: '20:00', partySize: 2, status: 'expired', holder: 'Diya M.', bookedHoursAgo: 170 },
+    { outletId: 'out_brb_hsr', unitId: 'unt_brb_hsr_4', day: 1, start: '20:00', partySize: 4, status: 'pending', holder: 'Neel P.', phone: '9945067812', paid: 'due', bookedHoursAgo: 1 },
+    // The HSR outlet declines new bookings on day 2 (staff training); these can still be accepted anyway.
+    { outletId: 'out_brb_hsr', unitId: 'unt_brb_hsr_4', day: 2, start: '20:00', partySize: 3, status: 'declined', autoDeclined: true, holder: 'Ishita N.', phone: '9886543210', notes: 'Anniversary dinner for three.', bookedHoursAgo: 4 },
+    { outletId: 'out_brb_hsr', unitId: 'unt_brb_hsr_12', day: 2, start: '18:00', partySize: 8, status: 'declined', autoDeclined: true, holder: 'Rohan V.', phone: '9900887766', bookedHoursAgo: 9 },
+    { outletId: 'out_brb_hsr', unitId: 'unt_brb_hsr_4', day: 4, start: '20:00', partySize: 3, status: 'confirmed', holder: 'Reyansh C.', phone: '9620034567', bookedHoursAgo: 26 },
+    { outletId: 'out_brb_hsr', unitId: 'unt_brb_hsr_12', day: -1, start: '20:00', partySize: 8, status: 'cancelled', holder: 'Kabir S.', phone: '9811045678', paid: 'refund_due', closedBy: 'partner', reason: 'Kitchen maintenance — we’re sorry for the trouble.', bookedHoursAgo: 96 },
+    { outletId: 'out_brb_hsr', unitId: 'unt_brb_hsr_4', day: 8, start: '18:00', partySize: 4, status: 'declined', holder: 'Ananya R.', phone: '9845012345', closedBy: 'partner', reason: 'Fully booked for a private event that evening.', bookedHoursAgo: 10 },
+    { outletId: 'out_brb_hsr', unitId: 'unt_brb_hsr_4', day: -6, start: '20:00', partySize: 2, status: 'expired', holder: 'Diya M.', phone: '9900112233', bookedHoursAgo: 170 },
   ],
   ptr_strike_zone: [
-    { outletId: 'out_stz_lower_parel', unitId: 'unt_stz_lp_lane', day: 0, start: '18:00', quantity: 2, partySize: 10, status: 'confirmed', holder: 'Rohit V.', bookedHoursAgo: 28 },
+    { outletId: 'out_stz_lower_parel', unitId: 'unt_stz_lp_lane', day: 0, start: '18:00', quantity: 2, partySize: 10, status: 'confirmed', holder: 'Rohit V.', phone: '9820045678', bookedHoursAgo: 28 },
     { outletId: 'out_stz_lower_parel', unitId: 'unt_stz_lp_vip', day: 0, start: '21:00', partySize: 6, status: 'pending', holder: 'Meher D.', phone: '9820012345', notes: 'Office team night — can we order food to the lane?', paid: 'submitted', bookedHoursAgo: 2 },
-    { outletId: 'out_stz_lower_parel', unitId: 'unt_stz_lp_lane', day: 1, start: '16:00', partySize: 4, status: 'pending', holder: 'Arjun K.', paid: 'due', bookedHoursAgo: 1 },
-    { outletId: 'out_stz_lower_parel', unitId: 'unt_stz_lp_lane', day: 4, start: '19:00', quantity: 3, partySize: 14, status: 'confirmed', holder: 'Kunal M.', offer: { campaignId: 'cmp_strike_zone_mmr', label: '₹400 OFF' }, bookedHoursAgo: 12 },
-    { outletId: 'out_stz_lower_parel', unitId: 'unt_stz_lp_lane', day: 2, start: '20:00', partySize: 4, status: 'cancelled', holder: 'Tara N.', paid: 'refunded', closedBy: 'guest', reason: 'Can’t make it this week.', bookedHoursAgo: 30 },
-    { outletId: 'out_stz_lower_parel', unitId: 'unt_stz_lp_lane', day: -1, start: '19:00', partySize: 5, status: 'completed', holder: 'Zoya A.', bookedHoursAgo: 40 },
+    { outletId: 'out_stz_lower_parel', unitId: 'unt_stz_lp_lane', day: 1, start: '16:00', partySize: 4, status: 'pending', holder: 'Arjun K.', phone: '9819023456', paid: 'due', bookedHoursAgo: 1 },
+    { outletId: 'out_stz_lower_parel', unitId: 'unt_stz_lp_lane', day: 4, start: '19:00', quantity: 3, partySize: 14, status: 'confirmed', holder: 'Kunal M.', phone: '9867012345', offer: { campaignId: 'cmp_strike_zone_mmr', label: '₹400 OFF' }, bookedHoursAgo: 12 },
+    { outletId: 'out_stz_lower_parel', unitId: 'unt_stz_lp_lane', day: 2, start: '20:00', partySize: 4, status: 'cancelled', holder: 'Tara N.', phone: '9930012345', paid: 'refunded', closedBy: 'guest', reason: 'Can’t make it this week.', bookedHoursAgo: 30 },
+    { outletId: 'out_stz_lower_parel', unitId: 'unt_stz_lp_lane', day: -1, start: '19:00', partySize: 5, status: 'completed', holder: 'Zoya A.', phone: '9769012345', bookedHoursAgo: 40 },
+    // Day 3 declines new bookings (league night). The VIP lane was booked before that,
+    // so accepting the declined VIP request fails with slot_unavailable; the lane one works.
+    { outletId: 'out_stz_lower_parel', unitId: 'unt_stz_lp_vip', day: 3, start: '19:00', partySize: 7, status: 'confirmed', approval: 'instant', holder: 'Farhan Q.', phone: '9821098765', bookedHoursAgo: 60 },
+    { outletId: 'out_stz_lower_parel', unitId: 'unt_stz_lp_vip', day: 3, start: '19:00', partySize: 6, status: 'declined', autoDeclined: true, holder: 'Siddhant R.', phone: '9833012345', bookedHoursAgo: 5 },
+    { outletId: 'out_stz_lower_parel', unitId: 'unt_stz_lp_lane', day: 3, start: '18:00', partySize: 5, status: 'declined', autoDeclined: true, holder: 'Nisha K.', phone: '9892012345', notes: 'First time bowling for two of us!', bookedHoursAgo: 3 },
   ],
   ptr_rooftop_social: [
-    { outletId: 'out_rts_jubilee', unitId: 'unt_rts_jh_4', day: { next: 'fri' }, start: '20:00', partySize: 4, status: 'confirmed', holder: 'Nikita R.', bookedHoursAgo: 8 },
+    { outletId: 'out_rts_jubilee', unitId: 'unt_rts_jh_4', day: { next: 'fri' }, start: '20:00', partySize: 4, status: 'confirmed', holder: 'Nikita R.', phone: '9849056789', bookedHoursAgo: 8 },
     { outletId: 'out_rts_jubilee', unitId: 'unt_rts_jh_8', day: { next: 'sat' }, start: '22:00', partySize: 7, status: 'confirmed', holder: 'Sameer H.', phone: '9849012345', bookedHoursAgo: 22 },
-    { outletId: 'out_rts_koregaon', unitId: 'unt_rts_kp_terrace', day: { next: 'sat', weeks: 1 }, start: '17:00', partySize: 45, status: 'pending', holder: 'Ishaan M.', notes: 'Engagement party — we’d like a small stage for a band.', paid: 'due', bookedHoursAgo: 6 },
+    { outletId: 'out_rts_koregaon', unitId: 'unt_rts_kp_terrace', day: { next: 'sat', weeks: 1 }, start: '17:00', partySize: 45, status: 'pending', holder: 'Ishaan M.', phone: '9850012345', notes: 'Engagement party — we’d like a small stage for a band.', paid: 'due', bookedHoursAgo: 6 },
   ],
   ptr_reel_house: [
-    { outletId: 'out_rlh_koramangala', unitId: 'unt_rlh_kor_recliner', day: { next: 'fri' }, start: '22:30', partySize: 4, status: 'confirmed', holder: 'Arnav S.', bookedHoursAgo: 20 },
-    { outletId: 'out_rlh_koramangala', unitId: 'unt_rlh_kor_classic', day: { next: 'sat' }, start: '22:30', partySize: 6, status: 'pending', holder: 'Pooja L.', paid: 'submitted', bookedHoursAgo: 3 },
+    { outletId: 'out_rlh_koramangala', unitId: 'unt_rlh_kor_recliner', day: { next: 'fri' }, start: '22:30', partySize: 4, status: 'confirmed', holder: 'Arnav S.', phone: '9845067890', bookedHoursAgo: 20 },
+    { outletId: 'out_rlh_koramangala', unitId: 'unt_rlh_kor_classic', day: { next: 'sat' }, start: '22:30', partySize: 6, status: 'pending', holder: 'Pooja L.', phone: '9886076543', paid: 'submitted', bookedHoursAgo: 3 },
     { outletId: 'out_rlh_koramangala', unitId: 'unt_rlh_kor_classic', day: { next: 'sun' }, start: '11:00', partySize: 5, status: 'confirmed', holder: 'Rahul D.', phone: '9812345670', notes: 'One of us uses a wheelchair.', bookedHoursAgo: 30 },
-    { outletId: 'out_rlh_koramangala', unitId: 'unt_rlh_kor_recliner', day: { next: 'sun', weeks: 1 }, start: '11:00', partySize: 2, status: 'pending', holder: 'Meera P.', paid: 'due', bookedHoursAgo: 1 },
-    { outletId: 'out_rlh_koramangala', unitId: 'unt_rlh_kor_classic', day: { next: 'sat', weeks: -1 }, start: '22:30', partySize: 3, status: 'completed', holder: 'Varun K.', bookedHoursAgo: 200 },
+    { outletId: 'out_rlh_koramangala', unitId: 'unt_rlh_kor_recliner', day: { next: 'sun', weeks: 1 }, start: '11:00', partySize: 2, status: 'pending', holder: 'Meera P.', phone: '9900543210', paid: 'due', bookedHoursAgo: 1 },
+    { outletId: 'out_rlh_koramangala', unitId: 'unt_rlh_kor_classic', day: { next: 'sat', weeks: -1 }, start: '22:30', partySize: 3, status: 'completed', holder: 'Varun K.', phone: '9740012345', bookedHoursAgo: 200 },
   ],
 };
 
@@ -527,6 +554,10 @@ export function bookingEnd(setup: Pick<VenueBookingSetup, 'type' | 'slotMinutes'
   return istInstant(date, checkOut > startMinutes ? checkOut : checkOut + 1440);
 }
 
+/** The offers service's reasons for bookings it closes itself. */
+export const AUTO_DECLINED_REASON = 'The venue isn’t taking bookings right now.';
+const EXPIRED_REASON = 'Its time passed before it was confirmed.';
+
 function defaultPaid(status: VenueBookingStatus): VenuePaymentStatus {
   if (status === 'pending') return 'due';
   if (status === 'confirmed' || status === 'completed' || status === 'no_show') return 'verified';
@@ -548,26 +579,35 @@ function buildBooking(
   const date = dayOf(seed.day, today);
   const startsAt = istInstant(date, startMinutes);
   const start = Date.parse(startsAt);
+  const endsAt = bookingEnd(setup, date, startMinutes);
+  const approval: VenueApproval =
+    seed.approval ?? (seed.autoDeclined ? 'decline' : setup.dateOverrides.find((override) => override.date === date)?.approval ?? setup.rules.approval);
   const quantity = seed.quantity ?? (setup.type === 'seat' ? seed.partySize : 1);
   const totalMinor = bookingTotalMinor(bookedUnit, quantity, seed.partySize);
   const advanceMinor = advanceMinorFor(setup.payment, totalMinor, seed.partySize);
+  // Declined on arrival: nothing is owed unless the partner accepts it anyway.
   const paymentStatus: VenuePaymentStatus =
-    setup.payment.mode === 'upi_prepay' ? (seed.paid ?? defaultPaid(seed.status)) : 'not_required';
+    setup.payment.mode === 'upi_prepay' && !seed.autoDeclined ? (seed.paid ?? defaultPaid(seed.status)) : 'not_required';
   const created = Math.min(now - seed.bookedHoursAgo * HOUR_MS, start - 2 * HOUR_MS);
   const paidAt = created + 0.3 * HOUR_MS;
   const key = `${partnerId}:${index}`;
   const confirmed = seed.status === 'confirmed' || seed.status === 'completed' || seed.status === 'no_show';
-  const confirmedAt = confirmed ? created + (setup.rules.approval === 'manual' ? 1.5 : 0.4) * HOUR_MS : undefined;
+  const confirmedAt = confirmed ? created + (approval === 'manual' ? 1.5 : 0.4) * HOUR_MS : undefined;
   const closedAt: Partial<Record<VenueBookingStatus, number>> = {
     completed: start + 10 * 60_000,
     no_show: start + 45 * 60_000,
     cancelled: Math.min(now, start - HOUR_MS, created + 20 * HOUR_MS),
-    declined: created + HOUR_MS,
-    expired: created + 6 * HOUR_MS,
+    declined: seed.autoDeclined ? created : created + HOUR_MS,
+    // Pending bookings close by themselves only once their slot is over.
+    expired: Date.parse(endsAt),
   };
   const closed = closedAt[seed.status];
   const closedBy: VenueBookingActor | undefined =
-    closed === undefined ? undefined : seed.status === 'expired' ? 'system' : (seed.closedBy ?? 'partner');
+    closed === undefined
+      ? undefined
+      : seed.status === 'expired' || seed.autoDeclined
+        ? 'system'
+        : (seed.closedBy ?? 'partner');
   const iso = (at: number) => new Date(at).toISOString();
   const paid = ['submitted', 'verified', 'refund_due', 'refunded'].includes(paymentStatus);
   const verified = ['verified', 'refund_due', 'refunded'].includes(paymentStatus);
@@ -585,8 +625,8 @@ function buildBooking(
     partySize: seed.partySize,
     date,
     startsAt,
-    endsAt: bookingEnd(setup, date, startMinutes),
-    approval: setup.rules.approval,
+    endsAt,
+    approval,
     notes: seed.notes ?? '',
     payment: {
       mode: setup.payment.mode,
@@ -599,14 +639,17 @@ function buildBooking(
       ...(paymentStatus === 'refunded' ? { refundedAt: iso((closed ?? now) + 2 * HOUR_MS) } : {}),
     },
     ...(seed.offer ? { offer: { voucherId: `vch_demo_venue_${index}`, ...seed.offer } } : {}),
-    ...(seed.status === 'pending' ? { holdExpiresAt: iso(Math.max(now + HOUR_MS, Math.min(now + 6 * HOUR_MS, start - HOUR_MS))) } : {}),
+    ...(seed.status === 'pending' ? { holdExpiresAt: endsAt } : {}),
+    ...(seed.autoDeclined ? { autoDeclined: true } : {}),
     createdAt: iso(created),
     updatedAt: iso(latest),
     ...(confirmedAt !== undefined ? { confirmedAt: iso(confirmedAt) } : {}),
     ...(closed !== undefined ? { closedAt: iso(closed), closedBy } : {}),
-    ...(seed.reason ? { statusReason: seed.reason } : {}),
+    ...(seed.reason || closedBy === 'system'
+      ? { statusReason: seed.reason ?? (seed.autoDeclined ? AUTO_DECLINED_REASON : EXPIRED_REASON) }
+      : {}),
     holderDisplayName: seed.holder,
-    ...(seed.phone ? { holderPhone: seed.phone } : {}),
+    holderPhone: seed.phone,
   };
 }
 
@@ -618,7 +661,7 @@ export function seedVenueBookings(
   now: number,
 ): DemoVenueBooking[] {
   const today = istDay(now);
-  return (BOOKING_SEEDS[partnerId] ?? [])
+  const bookings = (BOOKING_SEEDS[partnerId] ?? [])
     .map((seed, index) => {
       const setup = setups[seed.outletId];
       const outlet = outlets.find((candidate) => candidate.id === seed.outletId);
@@ -626,6 +669,8 @@ export function seedVenueBookings(
     })
     .filter((booking): booking is DemoVenueBooking => booking !== null)
     .sort((a, b) => a.startsAt.localeCompare(b.startsAt));
+  expireLapsedBookings(bookings, now);
+  return bookings;
 }
 
 // ── Queries ─────────────────────────────────────────────────────────────────
@@ -979,6 +1024,49 @@ export function demoSetupProblems(
 
 const LIVE_STATUSES: readonly VenueBookingStatus[] = ['pending', 'confirmed'];
 
+/** Payment status once a booking ends without the visit (money received is owed back). */
+export function paymentAfterEnd(status: VenuePaymentStatus): VenuePaymentStatus {
+  if (status === 'submitted' || status === 'verified') return 'refund_due';
+  if (status === 'due') return 'not_required';
+  return status;
+}
+
+/**
+ * Pending bookings have no time limit; like the offers service's expiry job,
+ * close those whose slot is over. Returns whether any changed.
+ */
+export function expireLapsedBookings(bookings: DemoVenueBooking[], now: number): boolean {
+  let changed = false;
+  for (const booking of bookings) {
+    if (booking.status !== 'pending' || Date.parse(booking.endsAt) > now) continue;
+    booking.status = 'expired';
+    booking.payment.status = paymentAfterEnd(booking.payment.status);
+    booking.closedAt = booking.endsAt;
+    booking.closedBy = 'system';
+    booking.statusReason = EXPIRED_REASON;
+    booking.updatedAt = booking.endsAt;
+    delete booking.holdExpiresAt;
+    changed = true;
+  }
+  return changed;
+}
+
+/** The booking's unit still has room at its start time, not counting the booking itself. */
+export function slotHasRoom(bookings: readonly DemoVenueBooking[], setup: VenueBookingSetup | undefined, booking: DemoVenueBooking): boolean {
+  const bookedUnit = setup?.units.find((candidate) => candidate.id === booking.unitId);
+  if (!bookedUnit) return false;
+  const used = bookings
+    .filter(
+      (other) =>
+        other.id !== booking.id &&
+        other.unitId === booking.unitId &&
+        other.startsAt === booking.startsAt &&
+        LIVE_STATUSES.includes(other.status),
+    )
+    .reduce((sum, other) => sum + other.quantity, 0);
+  return used + booking.quantity <= bookedUnit.count;
+}
+
 type GridSetup = Pick<VenueBookingSetup, 'type' | 'units' | 'slotMinutes' | 'sessions' | 'dayCheckIn'>;
 
 /**
@@ -1010,7 +1098,7 @@ function slotStarts(setup: Omit<GridSetup, 'units'>, hours: WorkingHours, date: 
 }
 
 /** The booking's type, unit and start time still exist in `setup` with `hours`. */
-function fitsGrid(booking: DemoVenueBooking, setup: GridSetup, hours: WorkingHours): boolean {
+export function fitsGrid(booking: DemoVenueBooking, setup: GridSetup, hours: WorkingHours): boolean {
   if (booking.type !== setup.type || !setup.units.some((bookedUnit) => bookedUnit.id === booking.unitId)) return false;
   const minute = Math.round((Date.parse(booking.startsAt) - Date.parse(istInstant(booking.date, 0))) / 60_000);
   return (
@@ -1043,13 +1131,25 @@ export function bookingsMovedOffGrid(
 }
 
 /** What a partner login can do with the booking now. */
-export function demoBookingActions(booking: Pick<PartnerVenueBooking, 'status' | 'payment'>): PartnerBookingAction[] {
+export function demoBookingActions(
+  booking: Pick<PartnerVenueBooking, 'status' | 'payment' | 'date' | 'startsAt' | 'endsAt' | 'autoDeclined'>,
+  now: number,
+): PartnerBookingAction[] {
   const actions: PartnerBookingAction[] = [];
   const paymentOpen = booking.payment.status === 'due' || booking.payment.status === 'submitted';
-  if (booking.status === 'pending') actions.push('confirm', 'decline');
-  if (booking.status === 'confirmed') actions.push('check_in', 'no_show');
-  if (LIVE_STATUSES.includes(booking.status) && paymentOpen) actions.push('verify_payment');
-  if (LIVE_STATUSES.includes(booking.status)) actions.push('cancel');
+  const ended = now >= Date.parse(booking.endsAt);
+  if (booking.status === 'pending') {
+    actions.push('confirm', 'decline');
+    if (paymentOpen) actions.push('verify_payment');
+  } else if (booking.status === 'confirmed') {
+    if (paymentOpen) actions.push('verify_payment');
+    if (now >= Date.parse(istInstant(booking.date, 0))) actions.push('check_in');
+    if (now >= Date.parse(booking.startsAt)) actions.push('no_show');
+    if (!ended) actions.push('cancel');
+  } else if (booking.status === 'declined' && booking.autoDeclined && !ended) {
+    // Offered while the slot is upcoming; whether it's still free is checked on accept.
+    actions.push('accept');
+  }
   if (booking.payment.status === 'refund_due') actions.push('mark_refunded');
   return actions;
 }
@@ -1065,6 +1165,9 @@ export function demoAvailability(options: {
 }): VenueAvailability {
   const { outletId, date, setup, hours, bookings, now } = options;
   const today = istDay(now);
+  const override = setup?.dateOverrides.find((candidate) => candidate.date === date);
+  // The date's own setting, else the outlet's.
+  const approval: VenueApproval = override?.approval ?? setup?.rules.approval ?? 'manual';
   const closed = (
     type: VenueAvailability['type'],
     closedReason: NonNullable<VenueAvailability['closedReason']>,
@@ -1073,6 +1176,7 @@ export function demoAvailability(options: {
     outletId,
     date,
     type,
+    approval,
     open: false,
     closedReason,
     ...(note ? { note } : {}),
@@ -1082,7 +1186,6 @@ export function demoAvailability(options: {
   if (!setup.enabled) return closed(setup.type, 'bookings_off');
   if (date < today) return closed(setup.type, 'past');
   if (date > addDays(today, setup.rules.maxAdvanceDays)) return closed(setup.type, 'too_far');
-  const override = setup.dateOverrides.find((candidate) => candidate.date === date);
   if (override?.closed) return closed(setup.type, 'date_closed', override.note);
 
   const starts = slotStarts(setup, hours, date);
@@ -1117,6 +1220,7 @@ export function demoAvailability(options: {
     outletId,
     date,
     type: setup.type,
+    approval,
     open,
     ...(open ? {} : { closedReason: 'fully_booked' as const }),
     ...(override?.note ? { note: override.note } : {}),

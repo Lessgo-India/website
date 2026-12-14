@@ -15,10 +15,12 @@ import { can } from '@web/lib/partner/rules';
 import type {
   PartnerBookingAction,
   PartnerVenueBooking,
+  VenueBookingActor,
   VenueBookingPayment,
   VenueBookingStatus,
 } from '@web/lib/partner/types';
 import {
+  APPROVAL_DETAILS,
   BOOKING_STATUS_LABELS,
   BOOKING_TYPE_DETAILS,
   PARTNER_BOOKING_ACTION_LABELS,
@@ -80,11 +82,12 @@ const STATUS_TONE: Record<VenueBookingStatus, string> = {
   expired: 'bg-surface-2 text-ink-muted',
 };
 
-export function BookingStatusBadge({ status }: { status: VenueBookingStatus }) {
+/** The booking's status; "Auto-declined" when the outlet or date declined it on arrival. */
+export function BookingStatusBadge({ status, autoDeclined = false }: { status: VenueBookingStatus; autoDeclined?: boolean }) {
   return (
     <span className={`inline-flex items-center gap-1.5 whitespace-nowrap rounded-full px-2.5 py-0.5 text-xs font-semibold ${STATUS_TONE[status]}`}>
       {status === 'confirmed' ? <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" /> : null}
-      {BOOKING_STATUS_LABELS[status]}
+      {status === 'declined' && autoDeclined ? 'Auto-declined' : BOOKING_STATUS_LABELS[status]}
     </span>
   );
 }
@@ -120,7 +123,8 @@ function paymentSummary(payment: VenueBookingPayment, short: boolean): { label: 
   }
   return {
     label: (short ? PAYMENT_STATUS_SHORT : PAYMENT_STATUS_LABELS)[payment.status],
-    ...(payment.advanceMinor > 0 ? { amount: formatInr(payment.advanceMinor) } : {}),
+    // An auto-declined booking owes nothing, whatever its advance would be.
+    ...(payment.advanceMinor > 0 && payment.status !== 'not_required' ? { amount: formatInr(payment.advanceMinor) } : {}),
     tone: PAYMENT_TONE[payment.status],
   };
 }
@@ -185,6 +189,7 @@ export default function VenueBookings() {
   }, [preset, query.data]);
   const pending = bookings.filter((booking) => booking.status === 'pending').length;
   const toVerify = bookings.filter((booking) => booking.actions.includes('verify_payment') && booking.payment.status === 'submitted').length;
+  const acceptable = bookings.filter((booking) => booking.actions.includes('accept')).length;
   const showOutlet = !cashier && outletId === 'all' && new Set(bookings.map((booking) => booking.outletId)).size > 1;
   const opened = bookings.find((booking) => booking.id === openId) ?? null;
 
@@ -257,9 +262,13 @@ export default function VenueBookings() {
       <Card
         title={`${RANGE_OPTIONS.find((option) => option.value === preset)?.label ?? 'Bookings'} · ${bookings.length} booking${bookings.length === 1 ? '' : 's'}`}
         action={
-          pending || toVerify ? (
+          pending || toVerify || acceptable ? (
             <p className="text-sm text-ink-muted">
-              {[pending ? `${pending} pending` : null, toVerify ? `${toVerify} advance${toVerify === 1 ? '' : 's'} to verify` : null]
+              {[
+                pending ? `${pending} pending` : null,
+                toVerify ? `${toVerify} advance${toVerify === 1 ? '' : 's'} to verify` : null,
+                acceptable ? `${acceptable} auto-declined you can still accept` : null,
+              ]
                 .filter(Boolean)
                 .join(' · ')}
             </p>
@@ -336,7 +345,14 @@ export default function VenueBookings() {
                     </td>
                     <td className="whitespace-nowrap px-3 py-3">
                       <span className="block text-ink">{booking.holderDisplayName}</span>
-                      {booking.holderPhone ? <span className="block text-xs text-ink-muted">{booking.holderPhone}</span> : null}
+                      <a
+                        href={`tel:+91${booking.holderPhone}`}
+                        onClick={(event) => event.stopPropagation()}
+                        className="text-xs font-semibold text-profile hover:underline"
+                      >
+                        <span className="sr-only">Call {booking.holderDisplayName} on </span>
+                        {booking.holderPhone}
+                      </a>
                     </td>
                     <td className="whitespace-nowrap px-3 py-3">{booking.partySize}</td>
                     <td className="max-w-[16rem] px-3 py-3">
@@ -344,7 +360,7 @@ export default function VenueBookings() {
                       {showOutlet ? <span className="block truncate text-xs text-ink-muted">{booking.outletName}</span> : null}
                     </td>
                     <td className="whitespace-nowrap px-3 py-3">
-                      <BookingStatusBadge status={booking.status} />
+                      <BookingStatusBadge status={booking.status} autoDeclined={booking.autoDeclined} />
                     </td>
                     <td className="whitespace-nowrap px-5 py-3">
                       <PaymentBadge payment={booking.payment} />
@@ -367,6 +383,8 @@ export default function VenueBookings() {
 /** Actions that ask for a reason or a second look before they're sent. */
 const CONFIRMED_ACTIONS: readonly PartnerBookingAction[] = ['decline', 'cancel', 'verify_payment', 'no_show', 'mark_refunded'];
 const DESTRUCTIVE_ACTIONS: readonly PartnerBookingAction[] = ['decline', 'cancel', 'no_show'];
+/** Sent straight away (accept: no reason needed; a 409 slot_unavailable shows the server's message). */
+const PRIMARY_ACTIONS: readonly PartnerBookingAction[] = ['confirm', 'accept', 'check_in'];
 
 function BookingDialog({
   booking: initial,
@@ -495,7 +513,7 @@ function BookingDialog({
             type="button"
             onClick={() => choose(action)}
             disabled={busy}
-            className={action === 'confirm' || action === 'check_in' ? primaryButtonClass : secondaryButtonClass}
+            className={PRIMARY_ACTIONS.includes(action) ? primaryButtonClass : secondaryButtonClass}
           >
             {busy && !CONFIRMED_ACTIONS.includes(action) ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}
             {PARTNER_BOOKING_ACTION_LABELS[action]}
@@ -514,7 +532,7 @@ function BookingDialog({
       title={`Booking ${booking.ref}`}
       description={
         <span className="flex flex-wrap items-center gap-2">
-          <BookingStatusBadge status={booking.status} />
+          <BookingStatusBadge status={booking.status} autoDeclined={booking.autoDeclined} />
           <span>Booked {formatRelative(booking.createdAt)}</span>
         </span>
       }
@@ -542,9 +560,7 @@ function BookingDialog({
             <DetailRow label="Party">
               {booking.partySize} guest{booking.partySize === 1 ? '' : 's'}
             </DetailRow>
-            <DetailRow label="Confirmation">
-              {booking.approval === 'manual' ? 'You accept each request' : 'Instant'}
-            </DetailRow>
+            <DetailRow label="Handled as">{APPROVAL_DETAILS[booking.approval].label}</DetailRow>
             {booking.offer ? (
               <DetailRow label="Coupon">
                 <span className="inline-flex items-center gap-1.5">
@@ -554,13 +570,16 @@ function BookingDialog({
                 <span className="block text-xs text-ink-muted">Redeem it at the venue as usual.</span>
               </DetailRow>
             ) : null}
-            {booking.status === 'pending' && booking.holdExpiresAt ? (
-              <DetailRow label="Lapses">
+            {booking.status === 'pending' ? (
+              <DetailRow label="Waiting">
                 <span className="inline-flex items-center gap-1.5">
                   <Clock className="h-3.5 w-3.5 text-warn" aria-hidden="true" />
-                  {formatRelative(booking.holdExpiresAt)}
+                  Waits for you
                 </span>
-                <span className="block text-xs text-ink-muted">unless it’s confirmed{payment.status === 'due' ? ' and the advance paid' : ''}.</span>
+                <span className="block text-xs text-ink-muted">
+                  It closes automatically once its time has passed
+                  {booking.holdExpiresAt ? ` (${formatRelative(booking.holdExpiresAt)})` : ''}.
+                </span>
               </DetailRow>
             ) : null}
           </dl>
@@ -578,14 +597,10 @@ function BookingDialog({
               </span>
             </DetailRow>
             <DetailRow label="Phone">
-              {booking.holderPhone ? (
-                <a href={`tel:+91${booking.holderPhone}`} className="inline-flex items-center gap-1.5 font-semibold text-profile hover:underline">
-                  <Phone className="h-3.5 w-3.5" aria-hidden="true" />
-                  {booking.holderPhone}
-                </a>
-              ) : (
-                <span className="text-ink-muted">Not shared</span>
-              )}
+              <a href={`tel:+91${booking.holderPhone}`} className="inline-flex items-center gap-1.5 font-semibold text-profile hover:underline">
+                <Phone className="h-3.5 w-3.5" aria-hidden="true" />
+                {booking.holderPhone}
+              </a>
             </DetailRow>
             <DetailRow label="Notes">
               {booking.notes ? <span className="whitespace-pre-line">{booking.notes}</span> : <span className="text-ink-muted">None</span>}
@@ -617,16 +632,26 @@ function BookingDialog({
 
       {booking.closedAt || booking.statusReason ? (
         <p className="mt-5 rounded-md bg-surface-2 px-3 py-2 text-sm text-ink">
-          {BOOKING_STATUS_LABELS[booking.status]}
-          {booking.closedBy ? ` by ${booking.closedBy === 'partner' ? 'you' : booking.closedBy === 'guest' ? 'the guest' : 'Lessgo'}` : ''}
+          {closingLine(booking)}
           {booking.closedAt ? ` · ${formatDateTime(booking.closedAt)}` : ''}
           {booking.statusReason ? <span className="mt-1 block text-ink-muted">“{booking.statusReason}”</span> : null}
+          {booking.actions.includes('accept') ? (
+            <span className="mt-1 block text-ink-muted">You can still accept it while the slot is free.</span>
+          ) : null}
         </p>
       ) : null}
       {fresh.error && !fresh.data ? <p className="mt-3 text-xs text-ink-muted">Couldn’t refresh this booking: {fresh.error}</p> : null}
     </Dialog>
   );
 }
+
+/** How the booking ended up where it is, for the dialog's closing note. */
+function closingLine(booking: PartnerVenueBooking): string {
+  if (booking.status === 'declined' && booking.autoDeclined) return 'Declined automatically when it came in';
+  return `${BOOKING_STATUS_LABELS[booking.status]}${booking.closedBy ? CLOSED_BY_TEXT[booking.closedBy] : ''}`;
+}
+
+const CLOSED_BY_TEXT: Record<VenueBookingActor, string> = { partner: ' by you', guest: ' by the guest', system: ' automatically' };
 
 function DetailRow({ label, children }: { label: string; children: React.ReactNode }) {
   return (

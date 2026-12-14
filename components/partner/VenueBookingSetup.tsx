@@ -2,7 +2,7 @@
 
 import Link from 'next/link';
 import { useId, useMemo, useState, type ReactNode } from 'react';
-import { AlertTriangle, CalendarOff, CheckCircle2, Loader2, Plus, Save, Store, Trash2 } from 'lucide-react';
+import { AlertTriangle, CalendarPlus, CheckCircle2, Loader2, Plus, Save, Store, Trash2 } from 'lucide-react';
 import { formatDayLabel, formatInr, formatTimeOfDay } from '@web/lib/partner/format';
 import {
   conflictingBookingRefs,
@@ -23,6 +23,8 @@ import type {
   VenueBookingSetupInput,
   VenueBookingType,
   VenueClosedReason,
+  VenueDateOverride,
+  VenueDateOverrideInput,
   VenuePaymentMode,
   VenuePayoutDetails,
   VenuePriceBasis,
@@ -31,13 +33,22 @@ import type {
 } from '@web/lib/partner/types';
 import {
   ADVANCE_TYPE_LABELS,
+  APPROVAL_DETAILS,
   BOOKING_TYPE_DETAILS,
   PAYMENT_MODE_DETAILS,
+  VENUE_APPROVALS,
   VENUE_BOOKING_TYPES,
   WEEKDAY_LABELS,
   WEEKDAYS,
 } from '@web/lib/partner/venueCatalog';
-import { addDays, BOOKING_SETUP_LIMITS, bookingSetupProblems, formatInterval, istDay } from '@web/lib/partner/venueRules';
+import {
+  addDays,
+  BOOKING_SETUP_LIMITS,
+  bookingSetupProblems,
+  dateOverrideProblem,
+  formatInterval,
+  istDay,
+} from '@web/lib/partner/venueRules';
 import { useSignedInPartner } from './PartnerSessionProvider';
 import {
   AffectedBookingRefs,
@@ -142,6 +153,7 @@ function outletState(entry: PartnerBookingSetupOutlet): { label: string; tone: s
   if (!entry.setup) return { label: 'Not set up', tone: 'bg-surface-2 text-ink-muted' };
   if (!entry.setup.enabled) return { label: 'Switched off', tone: 'bg-surface-2 text-ink-muted' };
   if (entry.problems.length > 0) return { label: 'Not bookable yet', tone: 'bg-warn-tint text-warn' };
+  if (entry.setup.rules.approval === 'decline') return { label: 'Declining bookings', tone: 'bg-warn-tint text-warn' };
   return { label: 'Taking bookings', tone: 'bg-ok-tint text-ok' };
 }
 
@@ -175,7 +187,8 @@ function OutletPicker({
                   <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${state.tone}`}>{state.label}</span>
                   {entry.setup ? (
                     <span className="text-xs text-ink-muted">
-                      {BOOKING_TYPE_DETAILS[entry.setup.type].emoji} {BOOKING_TYPE_DETAILS[entry.setup.type].label}
+                      {BOOKING_TYPE_DETAILS[entry.setup.type].emoji} {BOOKING_TYPE_DETAILS[entry.setup.type].label} ·{' '}
+                      {APPROVAL_DETAILS[entry.setup.rules.approval].label}
                     </span>
                   ) : null}
                 </span>
@@ -239,6 +252,12 @@ function OutletSetup({
         </div>
         {!setup ? (
           <p className="mt-3 text-sm text-ink-muted">Choose what guests can book below and save; then switch bookings on.</p>
+        ) : problems.length === 0 && setup.rules.approval === 'decline' ? (
+          <p className="mt-3 flex items-start gap-2 text-sm text-ink">
+            <AlertTriangle className="mt-0.5 h-4 w-4 flex-none text-warn" aria-hidden="true" />
+            Groups can find this outlet in the Lessgo app, but new bookings are declined automatically. You can still accept one
+            anyway while its slot is free.
+          </p>
         ) : problems.length === 0 ? (
           <p className="mt-3 flex items-center gap-2 text-sm text-ok">
             <CheckCircle2 className="h-4 w-4 flex-none" aria-hidden="true" />
@@ -265,7 +284,7 @@ function OutletSetup({
 
       {setup ? (
         <>
-          <DateTogglesCard outletId={outlet.id} setup={setup} onChange={onChange} />
+          <DateOverridesCard outletId={outlet.id} setup={setup} onChange={onChange} />
           <AvailabilityCard outletId={outlet.id} setup={setup} />
         </>
       ) : null}
@@ -880,24 +899,23 @@ function SetupForm({
           </div>
         </div>
 
-        <fieldset className="mt-5">
-          <legend className={labelClass}>Confirming bookings</legend>
-          <div className="grid gap-3 sm:grid-cols-2">
-            <RadioCard
-              name={`approval-${entry.outlet.id}`}
-              checked={draft.approval === 'instant'}
-              onChange={() => update({ approval: 'instant' })}
-              title="Instant"
-              body="Confirmed straight away (once any advance is verified)."
-            />
-            <RadioCard
-              name={`approval-${entry.outlet.id}`}
-              checked={draft.approval === 'manual'}
-              onChange={() => update({ approval: 'manual' })}
-              title="I accept each request"
-              body="Requests wait for you to confirm or decline them."
-            />
+        <fieldset className="mt-5" aria-describedby={`approval-hint-${entry.outlet.id}`}>
+          <legend className={labelClass}>New bookings</legend>
+          <div className="grid gap-3 sm:grid-cols-3">
+            {VENUE_APPROVALS.map((approval) => (
+              <RadioCard
+                key={approval}
+                name={`approval-${entry.outlet.id}`}
+                checked={draft.approval === approval}
+                onChange={() => update({ approval })}
+                title={APPROVAL_DETAILS[approval].label}
+                body={APPROVAL_DETAILS[approval].summary}
+              />
+            ))}
           </div>
+          <p id={`approval-hint-${entry.outlet.id}`} className={hintClass}>
+            Bookings waiting for you close automatically once their time has passed. Handle a single day differently under Dates.
+          </p>
         </fieldset>
 
         <LimitedText
@@ -1181,7 +1199,23 @@ function WorkingHoursSummary({ hours }: { hours: WorkingHours }) {
 
 // ── Dates & availability ────────────────────────────────────────────────────
 
-function DateTogglesCard({
+type DateHandling = 'closed' | VenueApproval;
+
+const HANDLING_TONE: Record<DateHandling, string> = {
+  closed: 'bg-surface-2 text-ink',
+  manual: 'bg-profile-tint text-profile',
+  instant: 'bg-ok-tint text-ok',
+  decline: 'bg-warn-tint text-warn',
+};
+
+/** "No bookings", or how that day's new bookings are handled. */
+function handlingLabel(override: VenueDateOverride): { label: string; tone: string } {
+  if (override.closed) return { label: 'No bookings', tone: HANDLING_TONE.closed };
+  if (override.approval) return { label: APPROVAL_DETAILS[override.approval].label, tone: HANDLING_TONE[override.approval] };
+  return { label: 'Usual setting', tone: 'bg-surface-2 text-ink-muted' };
+}
+
+function DateOverridesCard({
   outletId,
   setup,
   onChange,
@@ -1193,20 +1227,30 @@ function DateTogglesCard({
   const session = useSignedInPartner();
   const [today] = useState(() => istDay());
   const [date, setDate] = useState('');
+  const [handling, setHandling] = useState<DateHandling>('closed');
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const usual = setup.rules.approval;
 
-  async function turnOff() {
-    if (!date) {
-      setError('Pick the date to switch bookings off.');
+  async function save() {
+    const input: VenueDateOverrideInput = {
+      date,
+      closed: handling === 'closed',
+      ...(handling === 'closed' ? {} : { approval: handling }),
+      ...(note.trim() ? { note: note.trim() } : {}),
+    };
+    const problem = dateOverrideProblem(input, today);
+    if (problem) {
+      setError(problem);
       return;
     }
     setBusy('add');
     setError(null);
     try {
-      onChange(await setBookingDateOverride(session, outletId, { date, closed: true, ...(note.trim() ? { note: note.trim() } : {}) }));
+      onChange(await setBookingDateOverride(session, outletId, input));
       setDate('');
+      setHandling('closed');
       setNote('');
     } catch (caught) {
       setError((caught as Error).message);
@@ -1215,7 +1259,7 @@ function DateTogglesCard({
     }
   }
 
-  async function turnOn(day: string) {
+  async function remove(day: string) {
     setBusy(day);
     setError(null);
     try {
@@ -1230,18 +1274,18 @@ function DateTogglesCard({
   const upcoming = setup.dateOverrides.filter((override) => override.date >= today);
 
   return (
-    <Card title="Days off">
+    <Card title="Dates">
       <p className="-mt-2 mb-4 text-sm text-ink-muted">
-        Switch bookings off on particular dates — a private event, a holiday or maintenance. Bookings already made that day stay;
-        cancel them from the booking if you need to.
+        Treat a particular date differently: switch bookings off for a private event, a holiday or maintenance, or handle that
+        day’s new bookings another way. Bookings already made stay as they are; cancel one from the booking if you need to.
       </p>
       <div className="flex flex-wrap items-end gap-3">
         <div>
-          <label htmlFor={`off-date-${outletId}`} className={labelClass}>
+          <label htmlFor={`override-date-${outletId}`} className={labelClass}>
             Date
           </label>
           <input
-            id={`off-date-${outletId}`}
+            id={`override-date-${outletId}`}
             type="date"
             min={today}
             max={addDays(today, 365)}
@@ -1250,49 +1294,80 @@ function DateTogglesCard({
             className={inputClassWithWidth('w-44')}
           />
         </div>
-        <div className="min-w-0 flex-1">
-          <label htmlFor={`off-note-${outletId}`} className={labelClass}>
+        <div>
+          <label htmlFor={`override-handling-${outletId}`} className={labelClass}>
+            That day
+          </label>
+          <select
+            id={`override-handling-${outletId}`}
+            value={handling}
+            onChange={(event) => setHandling(event.target.value as DateHandling)}
+            aria-describedby={`override-handling-hint-${outletId}`}
+            className={inputClassWithWidth('w-60')}
+          >
+            <option value="closed">No bookings</option>
+            {VENUE_APPROVALS.map((approval) => (
+              <option key={approval} value={approval}>
+                {APPROVAL_DETAILS[approval].label}
+                {approval === usual ? ' (usual)' : ''}
+              </option>
+            ))}
+          </select>
+        </div>
+        <div className="min-w-[12rem] flex-1">
+          <label htmlFor={`override-note-${outletId}`} className={labelClass}>
             Note (optional)
           </label>
           <input
-            id={`off-note-${outletId}`}
+            id={`override-note-${outletId}`}
             value={note}
             maxLength={BOOKING_SETUP_LIMITS.overrideNote}
-            placeholder="Private event"
+            placeholder={handling === 'closed' ? 'Private event' : 'Festival weekend'}
             onChange={(event) => setNote(event.target.value)}
             className={inputClass}
           />
         </div>
-        <button type="button" onClick={() => void turnOff()} disabled={busy !== null} className={secondaryButtonClass}>
-          {busy === 'add' ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <CalendarOff className="h-4 w-4" aria-hidden="true" />}
-          Turn off bookings
+        <button type="button" onClick={() => void save()} disabled={busy !== null} className={secondaryButtonClass}>
+          {busy === 'add' ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <CalendarPlus className="h-4 w-4" aria-hidden="true" />}
+          Save date
         </button>
       </div>
+      <p id={`override-handling-hint-${outletId}`} className={hintClass}>
+        {handling === 'closed' ? 'Guests can’t book this date.' : APPROVAL_DETAILS[handling].summary}
+      </p>
       {error ? (
         <div className="mt-3">
           <ErrorNote message={error} />
         </div>
       ) : null}
       {upcoming.length > 0 ? (
-        <ul className="mt-4 divide-y divide-line rounded-md border border-line">
-          {upcoming.map((override) => (
-            <li key={override.date} className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5">
-              <span className="min-w-0">
-                <span className="block text-sm font-semibold text-ink">{formatDayLabel(override.date)}</span>
-                <span className="block text-xs text-ink-muted">
-                  {override.closed ? 'No bookings' : 'Open'}
-                  {override.note ? ` · ${override.note}` : ''}
-                </span>
-              </span>
-              <button type="button" onClick={() => void turnOn(override.date)} disabled={busy !== null} className={ghostButtonClass}>
-                {busy === override.date ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}
-                Turn back on<span className="sr-only"> for {formatDayLabel(override.date)}</span>
-              </button>
-            </li>
-          ))}
-        </ul>
+        <>
+          <ul className="mt-4 divide-y divide-line rounded-md border border-line" aria-label="Upcoming dates">
+            {upcoming.map((override) => {
+              const shown = handlingLabel(override);
+              return (
+                <li key={override.date} className="flex flex-wrap items-center justify-between gap-3 px-3 py-2.5">
+                  <span className="min-w-0">
+                    <span className="block text-sm font-semibold text-ink">{formatDayLabel(override.date)}</span>
+                    <span className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+                      <span className={`inline-flex rounded-full px-2 py-0.5 text-[11px] font-semibold ${shown.tone}`}>{shown.label}</span>
+                      {override.note ? <span className="min-w-0 break-words">{override.note}</span> : null}
+                    </span>
+                  </span>
+                  <button type="button" onClick={() => void remove(override.date)} disabled={busy !== null} className={ghostButtonClass}>
+                    {busy === override.date ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : null}
+                    Remove<span className="sr-only"> {formatDayLabel(override.date)}</span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+          <p className={hintClass}>Removing a date brings back the outlet’s usual setting: {APPROVAL_DETAILS[usual].label.toLowerCase()}.</p>
+        </>
       ) : (
-        <p className="mt-4 text-sm text-ink-muted">No days off coming up.</p>
+        <p className="mt-4 text-sm text-ink-muted">
+          No dates set apart — every day follows the usual setting: {APPROVAL_DETAILS[usual].label.toLowerCase()}.
+        </p>
       )}
     </Card>
   );
@@ -1344,6 +1419,12 @@ function AvailabilityCard({ outletId, setup }: { outletId: string; setup: VenueB
       </div>
       <div aria-live="polite" className="mt-4">
         {query.error ? <ErrorNote message={query.error} onRetry={query.reload} /> : null}
+        {query.data?.open && APPROVAL_DETAILS[query.data.approval] ? (
+          <p className="mb-3 text-sm text-ink-muted">
+            <span className="font-semibold text-ink">{APPROVAL_DETAILS[query.data.approval].label}</span> on this date · guests see
+            “{APPROVAL_DETAILS[query.data.approval].guestLabel}”
+          </p>
+        ) : null}
         {query.data && !query.data.open ? (
           <p className="rounded-md bg-surface-2 px-3 py-2 text-sm text-ink">
             {query.data.closedReason ? CLOSED_REASON_TEXT[query.data.closedReason] : 'Nothing can be booked.'}

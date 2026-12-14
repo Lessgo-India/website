@@ -322,8 +322,8 @@ allowlist and the admin/portal Content-Security-Policy.
 | Page | Who | Calls (`/api/partner/…`) |
 | --- | --- | --- |
 | `/partner/page` — public page editor with a live phone preview | owners, managers | `venue-profile` (GET/PUT), `venue-profile/publish`, `media` |
-| `/partner/venue-bookings` — bookings and their actions | owners, managers; cashiers see their outlet | `bookings`, `bookings/:id`, `bookings/:id/actions` |
-| `/partner/venue-bookings/setup` — one booking type per outlet, days off, availability preview; payment details for owners | owners, managers | `booking-setup` (+ `/:outletId`, `/dates`, `/availability`), `payout` |
+| `/partner/venue-bookings` — bookings (with the guest's phone) and their actions | owners, managers; cashiers see their outlet | `bookings`, `bookings/:id`, `bookings/:id/actions` |
+| `/partner/venue-bookings/setup` — one booking type per outlet, how new bookings are handled, dates, availability preview; payment details for owners | owners, managers | `booking-setup` (+ `/:outletId`, `/dates`, `/availability`), `payout` |
 | `/partner/queries` — inbox and replies | owners, managers | `queries`, `queries/:id`, `queries/:id/messages` |
 
 Venue bookings exist for in-store partners only; every partner type has a page
@@ -332,7 +332,15 @@ and queries. The shapes are in
 from `backend-offers-service`. Saving the page's hours or an outlet's setup can
 answer `409 bookings_exist` with `details.refs` when the change would move
 active upcoming bookings off the slots; both editors show the message and the
-refs. Renaming a unit keeps its `id` and is always allowed. In dummy mode the
+refs. Renaming a unit keeps its `id` and is always allowed.
+
+Each outlet handles new bookings one way — ask me (`manual`), accept
+automatically (`instant`) or decline automatically (`decline`) — and a date can
+switch bookings off or use a different approval (`PUT …/dates`
+`{ date, closed, note?, approval? }`). Pending bookings wait for the partner and
+close by themselves only once their time has passed. Auto-declined bookings
+show an “Auto-declined” badge and offer “Accept anyway” while the slot is free
+(`409 slot_unavailable` otherwise, shown as the server's message). In dummy mode the
 bookings are re-made for the current day each day, and uploads stay in the
 browser (images shrunk to data URLs, PDFs as object URLs for that tab).
 

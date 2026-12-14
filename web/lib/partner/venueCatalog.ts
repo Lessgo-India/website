@@ -7,6 +7,7 @@
 import type {
   PartnerBookingAction,
   VenueAdvanceType,
+  VenueApproval,
   VenueAmenity,
   VenueBookingStatus,
   VenueBookingType,
@@ -231,10 +232,36 @@ export const PAYMENT_STATUS_LABELS: Record<VenuePaymentStatus, string> = {
   refunded: 'Refunded',
 };
 
+export const APPROVAL_DETAILS: Record<
+  VenueApproval,
+  { label: string; summary: string; guestLabel: string }
+> = {
+  manual: {
+    label: 'Ask me',
+    summary: 'Each booking waits for you to accept or decline it.',
+    guestLabel: 'The venue confirms your request',
+  },
+  instant: {
+    label: 'Accept automatically',
+    summary:
+      'Bookings are confirmed as they come in (after the advance, if one is due).',
+    guestLabel: 'Instant confirmation',
+  },
+  decline: {
+    label: 'Decline automatically',
+    summary:
+      'Bookings are declined as they come in; you can still accept one anyway while its slot is free.',
+    guestLabel: 'Not taking bookings right now',
+  },
+};
+
+export const VENUE_APPROVALS = Object.keys(APPROVAL_DETAILS) as VenueApproval[];
+
 export const PARTNER_BOOKING_ACTION_LABELS: Record<
   PartnerBookingAction,
   string
 > = {
+  accept: 'Accept anyway',
   confirm: 'Confirm',
   decline: 'Decline',
   verify_payment: 'Mark advance received',

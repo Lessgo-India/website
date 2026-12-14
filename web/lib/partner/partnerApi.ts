@@ -52,8 +52,12 @@ import {
   demoCompleteness,
   demoRegions,
   demoSetupProblems,
+  expireLapsedBookings,
+  fitsGrid,
+  paymentAfterEnd,
   seedVenueBookings,
   seedVenueRecord,
+  slotHasRoom,
   type DemoVenueBooking,
   type DemoVenueRecord,
 } from './dummyVenues';
@@ -119,6 +123,7 @@ import {
   addDays,
   bookingSetupProblems,
   BOOKING_SETUP_LIMITS,
+  dateOverrideProblem,
   isDayString,
   istDay,
   joinList,
@@ -1519,8 +1524,9 @@ function demoGuard(session: PartnerSession, account: PartnerAccount, permission:
 
 /**
  * DUMMY: the partner's page, setups, bookings and queries — seeded on first
- * use; bookings are re-made each IST day (dummyVenues.ts). The page's logo is
- * always the account's brand logo.
+ * use; bookings are re-made each IST day (dummyVenues.ts), and pending ones
+ * close once their slot is over. The page's logo is always the account's
+ * brand logo.
  */
 function venueRecord(state: DemoState, account: PartnerAccount, now = Date.now()): DemoVenueRecord {
   const outlets = state.outlets.filter((outlet) => outlet.partnerId === account.id);
@@ -1533,6 +1539,8 @@ function venueRecord(state: DemoState, account: PartnerAccount, now = Date.now()
   } else if (record.bookingsDay !== istDay(now)) {
     record.bookings = seedVenueBookings(account.id, record.setups, outlets, now);
     record.bookingsDay = istDay(now);
+    persist(state);
+  } else if (expireLapsedBookings(record.bookings, now)) {
     persist(state);
   }
   if (account.logoUrl) record.profile.logoUrl = account.logoUrl;
@@ -1838,11 +1846,14 @@ export async function setOutletBookingsEnabled(
 }
 
 /**
- * Switch bookings off on one date (a private event, a holiday). Bookings
- * already made that day stay; cancel them from the booking if needed.
+ * Set one date apart: switch bookings off (a private event, a holiday) or
+ * handle that day's new bookings with another approval (e.g. decline them
+ * automatically). Bookings already made that day stay; cancel them from the
+ * booking if needed. Saving a date again replaces its override.
  *
- * BACKEND: PUT /api/partner/booking-setup/:outletId/dates { date, closed, note? }
- *   → PartnerBookingSetupOutlet | 422 validation (past or > 365 days ahead).
+ * BACKEND: PUT /api/partner/booking-setup/:outletId/dates { date, closed, note?, approval? }
+ *   → PartnerBookingSetupOutlet | 422 validation (needs closed=true or an
+ *   approval; past or > 365 days ahead).
  */
 export async function setBookingDateOverride(
   session: PartnerSession,
@@ -1857,16 +1868,17 @@ export async function setBookingDateOverride(
   const { state, outlet, record } = setupContext(session, outletId);
   const setup = requireSetup(record, outletId);
   const today = istDay();
-  if (!isDayString(input.date) || input.date < today || input.date > addDays(today, 365)) {
-    throw new PartnerApiError('Pick a date from today up to a year ahead.', 422, 'validation');
-  }
-  const note = input.note?.trim() ?? '';
-  if (note.length > BOOKING_SETUP_LIMITS.overrideNote) {
-    throw new PartnerApiError('Keep the note to 120 characters.', 422, 'validation');
-  }
+  const problem = dateOverrideProblem(input, today);
+  if (problem) throw new PartnerApiError(problem, 422, 'validation');
   setup.dateOverrides = [
     ...setup.dateOverrides.filter((override) => override.date !== input.date && override.date >= today),
-    { date: input.date, closed: input.closed, note },
+    {
+      date: input.date,
+      closed: input.closed,
+      note: input.note?.trim() ?? '',
+      // A closed date takes no bookings, so how to handle them doesn't apply.
+      ...(input.approval && !input.closed ? { approval: input.approval } : {}),
+    },
   ].sort((a, b) => a.date.localeCompare(b.date));
   setup.updatedAt = new Date().toISOString();
   persist(state);
@@ -1993,7 +2005,7 @@ export interface VenueBookingFilters {
 }
 
 function withActions(booking: DemoVenueBooking): PartnerVenueBooking {
-  return { ...structuredClone(booking), actions: demoBookingActions(booking) };
+  return { ...structuredClone(booking), actions: demoBookingActions(booking, Date.now()) };
 }
 
 /**
@@ -2041,12 +2053,13 @@ function demoBooking(session: PartnerSession, bookingId: string) {
   const state = store();
   const account = partnerById(session.partner.id, state);
   demoGuard(session, account, 'bookings', 'bookings');
-  const booking = venueRecord(state, account).bookings.find(
+  const record = venueRecord(state, account);
+  const booking = record.bookings.find(
     (candidate) =>
       candidate.id === bookingId && (session.user.role !== 'cashier' || candidate.outletId === session.user.outletId),
   );
   if (!booking) throw new PartnerApiError('Booking not found.', 404, 'not_found');
-  return { state, booking };
+  return { state, record, booking };
 }
 
 /** BACKEND: GET /api/partner/bookings/:bookingId → PartnerVenueBooking */
@@ -2060,10 +2073,12 @@ export async function getVenueBooking(session: PartnerSession, bookingId: string
 /**
  * Act on a booking — one of `booking.actions`. decline and cancel need a
  * reason (the guest sees it); verify_payment says the guest's UPI advance
- * reached the partner's account.
+ * reached the partner's account (and confirms a pending booking); accept
+ * takes an automatically declined booking anyway.
  *
  * BACKEND: POST /api/partner/bookings/:bookingId/actions { action, reason? }
- *   → PartnerVenueBooking | 409 invalid_state (no longer allowed) | 422 validation.
+ *   → PartnerVenueBooking | 409 invalid_state (no longer allowed)
+ *   | 409 slot_unavailable (accept: the slot has filled up) | 422 validation.
  */
 export async function actOnVenueBooking(
   session: PartnerSession,
@@ -2075,8 +2090,8 @@ export async function actOnVenueBooking(
   }
 
   await pause(400);
-  const { state, booking } = demoBooking(session, bookingId);
-  if (!demoBookingActions(booking).includes(input.action)) {
+  const { state, record, booking } = demoBooking(session, bookingId);
+  if (!demoBookingActions(booking, Date.now()).includes(input.action)) {
     throw new PartnerApiError('This booking has changed — refresh and try again.', 409, 'invalid_state');
   }
   const reason = input.reason?.trim() ?? '';
@@ -2092,29 +2107,43 @@ export async function actOnVenueBooking(
     booking.closedBy = 'partner';
     delete booking.holdExpiresAt;
   };
+  const confirm = () => {
+    booking.status = 'confirmed';
+    booking.confirmedAt = now;
+    delete booking.holdExpiresAt;
+  };
   switch (input.action) {
     case 'confirm':
-      booking.status = 'confirmed';
-      booking.confirmedAt = now;
-      delete booking.holdExpiresAt;
+      confirm();
       break;
+    case 'accept': {
+      const setup = record.setups[booking.outletId];
+      if (!setup || !fitsGrid(booking, setup, record.profile.workingHours)) {
+        throw new PartnerApiError('That time isn’t on your booking setup any more, so it can’t be accepted.', 409, 'slot_unavailable');
+      }
+      if (!slotHasRoom(record.bookings, setup, booking)) {
+        throw new PartnerApiError('That time just sold out. Pick another.', 409, 'slot_unavailable');
+      }
+      confirm();
+      delete booking.autoDeclined;
+      delete booking.closedAt;
+      delete booking.closedBy;
+      delete booking.statusReason;
+      // Nothing was asked for when it was declined; now the advance is due.
+      payment.status = payment.mode === 'upi_prepay' && payment.advanceMinor > 0 ? 'due' : 'not_required';
+      break;
+    }
     case 'decline':
     case 'cancel':
       close(input.action === 'decline' ? 'declined' : 'cancelled');
       booking.statusReason = reason;
       // Money the guest sent comes back; nothing is due any more.
-      if (payment.status === 'submitted' || payment.status === 'verified') payment.status = 'refund_due';
-      else if (payment.status === 'due') payment.status = 'not_required';
+      payment.status = paymentAfterEnd(payment.status);
       break;
     case 'verify_payment':
       payment.status = 'verified';
       payment.verifiedAt = now;
-      // Instant bookings only waited for the advance.
-      if (booking.status === 'pending' && booking.approval === 'instant') {
-        booking.status = 'confirmed';
-        booking.confirmedAt = now;
-        delete booking.holdExpiresAt;
-      }
+      if (booking.status === 'pending') confirm();
       break;
     case 'check_in':
       close('completed');

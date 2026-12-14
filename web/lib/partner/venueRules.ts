@@ -9,7 +9,9 @@
  */
 import type {
   OpeningInterval,
+  VenueApproval,
   VenueBookingSetupInput,
+  VenueDateOverrideInput,
   VenuePageSuggestion,
   VenuePayoutInput,
   VenueProfileInput,
@@ -321,6 +323,25 @@ export function isSlotLength(minutes: number): boolean {
 
 const isWholeBetween = (value: number, min: number, max: number) => Number.isInteger(value) && value >= min && value <= max;
 
+/** venueCatalog.ts VENUE_APPROVALS (kept local so tests can load this file). */
+const APPROVALS: readonly VenueApproval[] = ['manual', 'instant', 'decline'];
+
+/**
+ * What stops a date override from saving, or null — the offers service's
+ * rule: bookings off that day (`closed`), its own `approval`, or at least a
+ * note. `today` is the IST day; dates run up to a year ahead.
+ */
+export function dateOverrideProblem(input: VenueDateOverrideInput, today: string): string | null {
+  const note = (input.note ?? '').trim();
+  if (!isDayString(input.date)) return 'Pick a date.';
+  if (input.date < today) return 'That date has passed.';
+  if (input.date > addDays(today, 365)) return 'Pick a date within the next year.';
+  if (input.approval !== undefined && !APPROVALS.includes(input.approval)) return 'Pick how to handle bookings on that date.';
+  if (note.length > BOOKING_SETUP_LIMITS.overrideNote) return 'Keep the note to 120 characters.';
+  if (!input.closed && !input.approval && !note) return 'Turn bookings off or choose how to handle bookings on that date.';
+  return null;
+}
+
 /** Everything that stops a booking setup from saving (empty = fine). */
 export function bookingSetupProblems(input: VenueBookingSetupInput): string[] {
   const problems: string[] = [];
@@ -380,7 +401,7 @@ export function bookingSetupProblems(input: VenueBookingSetupInput): string[] {
   if (!isWholeBetween(rules.maxUnitsPerBooking, 1, limits.unitsPerBooking)) {
     problems.push(`One booking can take 1–${limits.unitsPerBooking} ${seat ? 'seats' : 'units'}.`);
   }
-  if (rules.approval !== 'instant' && rules.approval !== 'manual') problems.push('Pick how bookings are confirmed.');
+  if (!APPROVALS.includes(rules.approval)) problems.push('Pick how new bookings are handled.');
   if (rules.freeCancellationHours !== null && !isWholeBetween(rules.freeCancellationHours, 0, limits.cancellationHours)) {
     problems.push('Free cancellation must end 0–720 hours before the start, or pick “No free cancellation”.');
   }

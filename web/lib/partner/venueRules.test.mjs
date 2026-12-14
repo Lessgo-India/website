@@ -4,6 +4,7 @@ import {
   addDays,
   bookingSetupProblems,
   clockMinutes,
+  dateOverrideProblem,
   dayHoursProblem,
   emptyWorkingHours,
   formatClock,
@@ -145,6 +146,34 @@ test('checks a booking setup before it is saved', () => {
   assert.deepEqual(bookingSetupProblems(setup({ type: 'day', slotMinutes: 1440, dayCheckIn: '25:00' })), [
     'Enter the check-in time like 11:00, or leave it empty.',
   ]);
+});
+
+test('handles new bookings by asking, accepting or declining automatically', () => {
+  const withApproval = (approval) => setup({ rules: { ...setup().rules, approval } });
+  for (const approval of ['manual', 'instant', 'decline']) {
+    assert.deepEqual(bookingSetupProblems(withApproval(approval)), [], approval);
+  }
+  assert.deepEqual(bookingSetupProblems(withApproval('sometimes')), ['Pick how new bookings are handled.']);
+});
+
+test('a date is switched off, handled with its own approval or just noted', () => {
+  const today = '2026-12-14';
+  assert.equal(dateOverrideProblem({ date: '2026-12-19', closed: true, note: 'Private event' }, today), null);
+  assert.equal(dateOverrideProblem({ date: '2026-12-19', closed: false, approval: 'decline' }, today), null);
+  assert.equal(dateOverrideProblem({ date: today, closed: false, approval: 'instant', note: '' }, today), null);
+  assert.equal(dateOverrideProblem({ date: '2027-12-14', closed: true }, today), null);
+  // Just a note is allowed (the server keeps it as an annotation); nothing at all isn't.
+  assert.equal(dateOverrideProblem({ date: '2026-12-19', closed: false, note: 'Diwali' }, today), null);
+  for (const note of [undefined, '', '   ']) {
+    assert.match(dateOverrideProblem({ date: '2026-12-19', closed: false, note }, today), /Turn bookings off or choose how/);
+  }
+  assert.match(dateOverrideProblem({ date: '2026-12-19', closed: false, approval: 'sometimes' }, today), /how to handle bookings/);
+  assert.equal(dateOverrideProblem({ date: '2026-12-13', closed: true }, today), 'That date has passed.');
+  assert.equal(dateOverrideProblem({ date: '2027-12-15', closed: true }, today), 'Pick a date within the next year.');
+  for (const date of ['2026-02-30', '19-12-2026', '']) {
+    assert.equal(dateOverrideProblem({ date, closed: true }, today), 'Pick a date.', date);
+  }
+  assert.match(dateOverrideProblem({ date: '2026-12-19', closed: true, note: 'x'.repeat(121) }, today), /120 characters/);
 });
 
 test('needs a UPI ID or bank account, and never re-asks for a stored account number', () => {
