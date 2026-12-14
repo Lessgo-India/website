@@ -1,6 +1,7 @@
 'use client';
 
 import Link from 'next/link';
+import { usePathname, useRouter } from 'next/navigation';
 import { useMemo, useState } from 'react';
 import { CalendarCheck, Clock, Loader2, Phone, Ticket, Users } from 'lucide-react';
 import { PARTNER_PORTAL_CONFIG } from '@web/lib/partner/config';
@@ -159,14 +160,27 @@ function unitLine(booking: Pick<PartnerVenueBooking, 'type' | 'unitName' | 'quan
   return booking.quantity > 1 ? `${booking.quantity} × ${booking.unitName}` : booking.unitName;
 }
 
-export default function VenueBookings() {
+/** `linkedBookingId`: ?booking=<id> from a notification — opened even when it's outside the filters. */
+export default function VenueBookings({ linkedBookingId = null }: { linkedBookingId?: string | null }) {
   const session = useSignedInPartner();
+  const router = useRouter();
+  const pathname = usePathname();
   const cashier = session.user.role === 'cashier';
   const [today] = useState(() => istDay());
   const [preset, setPreset] = useState<RangePreset>('next7');
   const [outletId, setOutletId] = useState('all');
   const [statuses, setStatuses] = useState<VenueBookingStatus[]>([]);
   const [openId, setOpenId] = useState<string | null>(null);
+  const [linkedOpen, setLinkedOpen] = useState<string | null>(linkedBookingId);
+  const [linked, setLinked] = useState(linkedBookingId);
+  if (linkedBookingId !== linked) {
+    // Another notification for this page: open its booking.
+    setLinked(linkedBookingId);
+    if (linkedBookingId) {
+      setOpenId(null);
+      setLinkedOpen(linkedBookingId);
+    }
+  }
 
   const outlets = usePartnerQuery(
     () => (cashier || !can(session.user.role, 'outlets') ? Promise.resolve([]) : listPartnerOutlets(session)),
@@ -195,6 +209,13 @@ export default function VenueBookings() {
 
   function replace(updated: PartnerVenueBooking) {
     query.setData((current) => (current ? current.map((booking) => (booking.id === updated.id ? updated : booking)) : current));
+  }
+
+  function closeBooking() {
+    setOpenId(null);
+    setLinkedOpen(null);
+    // Drop ?booking= so a reload doesn't reopen it and the same notification opens it again.
+    if (linkedBookingId) router.replace(pathname, { scroll: false });
   }
 
   return (
@@ -374,9 +395,40 @@ export default function VenueBookings() {
       </Card>
 
       {opened ? (
-        <BookingDialog key={opened.id} booking={opened} today={today} onClose={() => setOpenId(null)} onUpdated={replace} />
+        <BookingDialog key={opened.id} booking={opened} today={today} onClose={closeBooking} onUpdated={replace} />
+      ) : linkedOpen ? (
+        <LinkedBookingDialog key={linkedOpen} bookingId={linkedOpen} today={today} onClose={closeBooking} onUpdated={replace} />
       ) : null}
     </>
+  );
+}
+
+/** A booking opened from a notification: fetched by id, since it may be outside the list's dates or filters. */
+function LinkedBookingDialog({
+  bookingId,
+  today,
+  onClose,
+  onUpdated,
+}: {
+  bookingId: string;
+  today: string;
+  onClose: () => void;
+  onUpdated: (booking: PartnerVenueBooking) => void;
+}) {
+  const session = useSignedInPartner();
+  const linked = usePartnerQuery(() => getVenueBooking(session, bookingId), `${bookingId}:linked`);
+  if (linked.data) return <BookingDialog booking={linked.data} today={today} onClose={onClose} onUpdated={onUpdated} />;
+  return (
+    <Dialog open title="Booking" onClose={onClose}>
+      {linked.error ? (
+        <ErrorNote message={linked.error} onRetry={linked.reload} />
+      ) : (
+        <p role="status" className="flex items-center gap-2 py-6 text-sm text-ink-muted">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          Opening the booking…
+        </p>
+      )}
+    </Dialog>
   );
 }
 

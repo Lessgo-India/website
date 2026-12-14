@@ -25,6 +25,7 @@ import { PARTNER_PORTAL_CONFIG } from '@web/lib/partner/config';
 import { salesLabel } from '@web/lib/partner/channels';
 import { can, hasFeature, type PartnerFeature, type PartnerPermission } from '@web/lib/partner/rules';
 import type { PartnerRole } from '@web/lib/partner/types';
+import { NotificationBell, NotificationsDialog, useUnreadNotifications } from './PartnerNotifications';
 import { usePartnerPwa } from './PartnerPwaProvider';
 import { usePartnerSession, useSignedInPartner } from './PartnerSessionProvider';
 import { BrandAvatar, DemoTag, PortalMark } from './ui';
@@ -73,6 +74,9 @@ export default function PartnerShell({ children }: { children: ReactNode }) {
   const { signOut } = usePartnerSession();
   const pwa = usePartnerPwa();
   const [signingOut, setSigningOut] = useState(false);
+  const alerts = can(session.user.role, 'notifications');
+  const { unread, setUnread } = useUnreadNotifications(alerts);
+  const [inboxOpen, setInboxOpen] = useState(false);
   const channels = session.partner.channels;
   const items = NAVIGATION.filter(
     (item) => can(session.user.role, item.permission) && (!item.feature || hasFeature(channels, item.feature)),
@@ -105,12 +109,13 @@ export default function PartnerShell({ children }: { children: ReactNode }) {
         </div>
         <div className="flex items-center gap-3 border-b border-line px-5 py-4">
           <BrandAvatar partner={session.partner} size={40} />
-          <div className="min-w-0">
+          <div className="min-w-0 flex-1">
             <p className="truncate font-display text-sm font-bold text-ink">{session.partner.brandName}</p>
             <p className="truncate text-xs text-ink-muted">
               {session.user.name} · {ROLE_LABEL[session.user.role]}
             </p>
           </div>
+          {alerts ? <NotificationBell unread={unread} open={inboxOpen} onOpen={() => setInboxOpen(true)} /> : null}
         </div>
         {can(session.user.role, 'campaigns.write') ? (
           <div className="px-3 pt-4">
@@ -179,6 +184,7 @@ export default function PartnerShell({ children }: { children: ReactNode }) {
               {!pwa.online ? ' · Offline' : ''}
             </p>
           </div>
+          {alerts ? <NotificationBell unread={unread} open={inboxOpen} onOpen={() => setInboxOpen(true)} /> : null}
           <ThemeToggle className="rounded-md" />
           <Link
             href="/partner/settings"
@@ -248,6 +254,8 @@ export default function PartnerShell({ children }: { children: ReactNode }) {
         })}
         {overflowing ? <MoreTabs items={moreItems} active={moreActive} pathname={pathname} /> : null}
       </nav>
+
+      {inboxOpen ? <NotificationsDialog onClose={() => setInboxOpen(false)} onUnread={setUnread} /> : null}
     </div>
   );
 }

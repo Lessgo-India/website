@@ -721,6 +721,43 @@ test('bodiless actions forward without a body, even when Next supplies an empty 
   });
 });
 
+test('a DELETE forwards its JSON body to the gateway (turning a device’s notifications off)', async () => {
+  gatewayReply = { status: 200, body: { devices: 1 } };
+  const endpoint = 'https://fcm.googleapis.com/fcm/send/dGVzdC1lbmRwb2ludA';
+  const response = await bff.DELETE(
+    new Request('http://local/api/partner/notifications/push-subscriptions', {
+      method: 'DELETE',
+      headers: withCookie(JSON_HEADERS),
+      body: JSON.stringify({ endpoint }),
+    }),
+    context('notifications', 'push-subscriptions'),
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { devices: 1 });
+  assert.deepEqual(calls[0], {
+    method: 'DELETE',
+    path: '/partner/notifications/push-subscriptions',
+    search: '',
+    body: { endpoint },
+    sessionToken: TOKEN,
+    clientIp: undefined,
+  });
+
+  const seen = [];
+  const caller = createPartnerGatewayCaller({
+    env: () => ({ PARTNER_GATEWAY_URL: 'http://localhost:8090', PARTNER_GATEWAY_KEY: 'portal-key' }),
+    fetch: async (url, init) => {
+      seen.push({ url, init });
+      return new Response(JSON.stringify({ devices: 0 }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+    requestId: () => 'req-7',
+  });
+  await caller(calls[0]);
+  assert.equal(seen[0].init.method, 'DELETE');
+  assert.equal(seen[0].init.headers['content-type'], 'application/json');
+  assert.equal(seen[0].init.body, JSON.stringify({ endpoint }));
+});
+
 test('passes upstream errors, validation details and 204s through; a 401 clears the cookie', async () => {
   const details = { offer: ['Pick a discount.'], audience: ['Widen the audience.'] };
   gatewayReply = { status: 422, body: { statusCode: 422, message: 'Fix the highlighted steps.', code: 'validation', details } };

@@ -16,7 +16,8 @@ export default function PartnerGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (status !== 'signed_out') return;
-    const next = explicitSignOut ? '' : `?next=${encodeURIComponent(pathname)}`;
+    // The query string comes along, so a notification's deep link opens after signing in.
+    const next = explicitSignOut ? '' : `?next=${encodeURIComponent(`${pathname}${window.location.search}`)}`;
     router.replace(`/partner/login${next}`);
   }, [explicitSignOut, pathname, router, status]);
 

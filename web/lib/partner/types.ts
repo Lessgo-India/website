@@ -14,10 +14,12 @@
  * snake_case.
  *
  * The Partner page and venue-booking shapes (venue-profile, booking-setup,
- * payout, bookings, queries) live in venueTypes.ts and are re-exported here.
+ * payout, bookings, queries) live in venueTypes.ts, and the booking & question
+ * notifications in notificationTypes.ts; both are re-exported here.
  */
 
 export type * from './venueTypes';
+export type * from './notificationTypes';
 
 export type OfferDiscountType = 'flat' | 'percent' | 'bogo' | 'freebie';
 

@@ -609,7 +609,9 @@ export type PartnerPermission =
   | 'bookings'
   | 'bookings.setup'
   | 'payouts'
-  | 'queries';
+  | 'queries'
+  | 'notifications'
+  | 'notifications.settings';
 
 const ROLE_PERMISSIONS: Record<PartnerRole, readonly PartnerPermission[]> = {
   owner: [
@@ -628,6 +630,8 @@ const ROLE_PERMISSIONS: Record<PartnerRole, readonly PartnerPermission[]> = {
     'bookings.setup',
     'payouts',
     'queries',
+    'notifications',
+    'notifications.settings',
   ],
   manager: [
     'overview',
@@ -642,9 +646,10 @@ const ROLE_PERMISSIONS: Record<PartnerRole, readonly PartnerPermission[]> = {
     'bookings',
     'bookings.setup',
     'queries',
+    'notifications',
   ],
   // Counter staff run the door: today's bookings at their own outlet.
-  cashier: ['redeem', 'settings', 'bookings'],
+  cashier: ['redeem', 'settings', 'bookings', 'notifications'],
 };
 
 export function can(role: PartnerRole, permission: PartnerPermission): boolean {
@@ -679,11 +684,15 @@ export function homePathFor(role: PartnerRole): string {
   return can(role, 'overview') ? '/partner/dashboard' : '/partner/redeem';
 }
 
-/** Only same-portal paths are honoured after sign-in (no open redirects). */
+/**
+ * Only same-portal paths are honoured after sign-in (no open redirects); a
+ * plain query string survives, so a notification's deep link
+ * (/partner/venue-bookings?booking=…) still opens after signing in again.
+ */
 export function safeNextPath(next: string | null | undefined, role: PartnerRole): string {
   if (
     next &&
-    /^\/partner\/[A-Za-z0-9/_-]+$/.test(next) &&
+    /^\/partner\/[A-Za-z0-9/_-]+(\?[A-Za-z0-9_-]+=[A-Za-z0-9_.-]*(&[A-Za-z0-9_-]+=[A-Za-z0-9_.-]*)*)?$/.test(next) &&
     !next.startsWith('/partner/login') &&
     !next.startsWith('/partner/signup')
   ) {

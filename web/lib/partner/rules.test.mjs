@@ -324,6 +324,13 @@ test('gates the Partner page, venue bookings and queries like the offers service
   }
 });
 
+test('every login sees its own notifications; only owners choose who gets alerts', () => {
+  for (const role of ['owner', 'manager', 'cashier']) assert.equal(can(role, 'notifications'), true, role);
+  assert.equal(can('owner', 'notifications.settings'), true);
+  assert.equal(can('manager', 'notifications.settings'), false);
+  assert.equal(can('cashier', 'notifications.settings'), false);
+});
+
 test('scopes roles and only honours same-portal redirects', () => {
   assert.equal(can('owner', 'integrations'), true);
   assert.equal(can('manager', 'integrations'), false);
@@ -338,6 +345,12 @@ test('scopes roles and only honours same-portal redirects', () => {
   assert.equal(safeNextPath('/partner/signup', 'owner'), '/partner/dashboard');
   assert.equal(safeNextPath('/partnerx', 'owner'), '/partner/dashboard');
   assert.equal(safeNextPath(null, 'cashier'), '/partner/redeem');
+  // Notification deep links keep their plain query string.
+  assert.equal(safeNextPath('/partner/venue-bookings?booking=vbk_9f2k', 'owner'), '/partner/venue-bookings?booking=vbk_9f2k');
+  assert.equal(safeNextPath('/partner/queries?query=vqy_1&view=all', 'manager'), '/partner/queries?query=vqy_1&view=all');
+  for (const next of ['/partner/queries?next=https://evil.example', '/partner/queries?query=a%2F..', '/partner/queries?', '/partner/queries?query']) {
+    assert.equal(safeNextPath(next, 'owner'), '/partner/dashboard', next);
+  }
 });
 
 test('enforces the partner password policy', () => {

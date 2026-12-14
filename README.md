@@ -26,7 +26,9 @@ The Lessgo website. It does four jobs:
    ticketing/travel platforms) see their orders or bookings and connect their
    checkout or booking API under Integrations. Every partner edits a public
    Partner page and answers groups' queries; in-store partners also take
-   Lessgo-hosted venue bookings per outlet. Demo logins are listed on
+   Lessgo-hosted venue bookings per outlet. New bookings and questions show
+   up under a bell and, once turned on, as device (PWA) notifications. Demo
+   logins are listed on
    `/partner/login`, and logins issued from Admin → Partners work there in the
    same browser. The backend switch-over steps are in
    `web/lib/partner/config.ts` and `web/lib/adminPartnersApi.ts`.
@@ -247,7 +249,8 @@ or from **Settings → Partner app**; iPhone and iPad users use Safari's
 The worker caches only versioned frontend assets, app icons, and the dedicated
 offline reconnect screen. It never caches authenticated partner pages or
 `/api/*` responses, so campaign, redemption, order, and account data still
-requires a live connection.
+requires a live connection. It also shows booking and question alerts sent
+with Web Push (see [Notifications](#notifications)).
 
 ### Backend mode
 
@@ -343,6 +346,48 @@ show an “Auto-declined” badge and offer “Accept anyway” while the slot i
 (`409 slot_unavailable` otherwise, shown as the server's message). In dummy mode the
 bookings are re-made for the current day each day, and uploads stay in the
 browser (images shrunk to data URLs, PDFs as object URLs for that tab).
+
+### Notifications
+
+New bookings (request, confirmed, advance due, declined automatically),
+advances reported, guest cancellations and guest questions or replies reach
+the logins on the partner's **alert list** — by default the owners; counter
+staff on it only get bookings at their own outlet, never questions. Owners
+choose the list under **Settings → Notifications** (`PUT
+notifications/settings { recipientUserIds }`, permission
+`notifications.settings`); everyone else sees it read-only and whether they
+get alerts (`GET notifications/settings`).
+
+- **Bell** (every login, permission `notifications`): in the sidebar on
+  desktop and the header on phones, with the unread count (`9+` past nine) from
+  `GET /api/partner/notifications/unread` — every minute while the tab is
+  visible, when it comes back into focus, and as soon as the service worker
+  shows a push. It opens the login's inbox (`GET notifications?before&limit`,
+  newest first; **Load older** sends the opaque `nextBefore` cursor back
+  unchanged as `before`) with **Mark all read** (`POST notifications/read`).
+  Opening a notification marks it read (`{ ids }`) and follows its link.
+- **Deep links**: `/partner/venue-bookings?booking=<id>` opens that booking and
+  `/partner/queries?query=<id>` that thread, even outside the page's filters
+  (they're loaded by id). The query string survives signing in again.
+- **This device (Web Push)**: **Turn on notifications** asks for permission,
+  subscribes the `/partner` service worker with the server's VAPID key
+  (`push.publicKey`) and sends the browser's `PushSubscription.toJSON()` to
+  `POST notifications/push-subscriptions`; **Turn off** and signing out send
+  `DELETE notifications/push-subscriptions { endpoint }` and unsubscribe the
+  browser. A browser belongs to the login that turned it on last (up to 10
+  devices a login), and only the big browser push services are accepted.
+  [`public/partner-sw.js`](public/partner-sw.js) shows each push
+  (`{ title, body, url, tag, kind }`; a newer alert for the same booking or
+  question replaces the older one) and on a click focuses an open portal
+  window and navigates it to `url`, or opens one. iPhone and iPad only get
+  Web Push in the app added to the Home Screen (iOS 16.4+), which the card
+  explains; without VAPID keys on the server only the bell works.
+
+In dummy mode the inboxes are made from the demo bookings and questions (Brew
+Bros alerts its owner, manager and HSR counter login), and nothing can reach a
+device, so **This device** offers **Send a sample notification** instead —
+shown through the service worker and opening its booking or question like a
+real alert.
 
 ## 📂 Project structure
 

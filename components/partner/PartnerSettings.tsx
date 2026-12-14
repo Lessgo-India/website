@@ -18,6 +18,7 @@ import { changePartnerPassword, listPartnerTeam, resetPartnerDemo, sendTestWebho
 import { CHANNEL_DETAILS } from '@web/lib/partner/channels';
 import { can, newPasswordProblem } from '@web/lib/partner/rules';
 import type { PartnerRole } from '@web/lib/partner/types';
+import NotificationSettingsCard from './NotificationSettingsCard';
 import { usePartnerPwa } from './PartnerPwaProvider';
 import { useSignedInPartner } from './PartnerSessionProvider';
 import {
@@ -62,7 +63,7 @@ export default function PartnerSettings() {
 
   return (
     <>
-      <PageHeader title="Settings" description="Your business profile, login and integrations." />
+      <PageHeader title="Settings" description="Your business profile, login, notifications and integrations." />
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
         <Card title="Business profile">
           <div className="mb-4 flex items-center gap-3">
@@ -125,6 +126,8 @@ export default function PartnerSettings() {
           </dl>
           <ChangePassword />
         </Card>
+
+        {can(user.role, 'notifications') ? <NotificationSettingsCard /> : null}
 
         <MobileApp />
 

@@ -11,7 +11,8 @@
  * which proxy to backend-offers-service (contract: offers-backend-spec §4–5).
  *
  * TODO(backend): once the offers service is live, delete the dummy branch of
- * every function below, demoStore.ts, dummyData.ts and dummyVenues.ts.
+ * every function below, demoStore.ts, dummyData.ts, dummyVenues.ts and
+ * dummyNotifications.ts.
  */
 import {
   channelIsLive,
@@ -45,6 +46,7 @@ import {
   rotateDeveloperCredentialIn,
 } from './developerCredentials';
 import { dummyDailySeries, dummyIntegrationTest } from './dummyData';
+import { DEMO_ALERT_RECIPIENTS, seedDemoInbox, type DemoNotificationRecord } from './dummyNotifications';
 import {
   bookingsMovedOffGrid,
   demoAvailability,
@@ -97,8 +99,13 @@ import type {
   PartnerCampaign,
   PartnerChannelTotals,
   PartnerLogin,
+  PartnerNotification,
+  PartnerNotificationSettings,
+  PartnerNotificationSettingsInput,
+  PartnerNotificationsPage,
   PartnerOutlet,
   PartnerOverview,
+  PartnerPushSubscriptionInput,
   PartnerRedemption,
   PartnerSession,
   PartnerUser,
@@ -2254,6 +2261,213 @@ export async function setVenueQueryStatus(
   query.status = status === 'closed' ? 'closed' : query.messages.at(-1)?.from === 'partner' ? 'answered' : 'open';
   persist(state);
   return structuredClone(query);
+}
+
+// ── Notifications ───────────────────────────────────────────────────────────
+// Booking and question alerts. Every login has its own inbox (the bell);
+// owners choose who gets alerts (default: the owners; counter staff only get
+// their own outlet's bookings), and each login turns Web Push on per device.
+
+/** DUMMY: the partner's alert list and inboxes; the inboxes follow the demo bookings, so they're re-made each IST day. */
+function notificationRecord(state: DemoState, account: PartnerAccount, now = Date.now()): DemoNotificationRecord {
+  const records = (state.notifications ??= {});
+  const today = istDay(now);
+  let record = records[account.id];
+  if (!record) {
+    const saved = DEMO_ALERT_RECIPIENTS[account.id];
+    record = { ...(saved ? { recipients: [...saved] } : {}), inbox: {}, day: today };
+    records[account.id] = record;
+  } else if (record.day !== today) {
+    record.inbox = {};
+    record.day = today;
+  }
+  return record;
+}
+
+/** DUMMY: the partner's logins that can sign in (the offers service's active logins). */
+function activeLogins(state: DemoState, partnerId: string): PartnerUser[] {
+  return state.users.filter((member) => member.partnerId === partnerId && state.credentials[member.userId]?.status === 'active');
+}
+
+/** DUMMY: the signed-in login's inbox, newest first, made on first use. */
+function demoInbox(session: PartnerSession): { state: DemoState; inbox: PartnerNotification[] } {
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  const record = notificationRecord(state, account);
+  let inbox = record.inbox[session.user.userId];
+  if (!inbox) {
+    const logins = activeLogins(state, account.id);
+    const login = logins.find((member) => member.userId === session.user.userId) ?? session.user;
+    inbox = seedDemoInbox(venueRecord(state, account), logins, record.recipients, login, Date.now());
+    record.inbox[session.user.userId] = inbox;
+    persist(state);
+  }
+  return { state, inbox };
+}
+
+const unreadIn = (inbox: readonly PartnerNotification[]) => inbox.filter((notification) => !notification.read).length;
+
+/** DUMMY: the offers service's `nextBefore` cursor, "<ISO time>~<id>" (opaque to the portal). */
+const demoCursor = (notification: PartnerNotification) => `${notification.createdAt}~${notification.id}`;
+
+/** DUMMY: newest first, ties on the time by id (descending) — the offers service's order. */
+function demoNewestFirst(a: PartnerNotification, b: PartnerNotification): number {
+  return b.createdAt.localeCompare(a.createdAt) || (b.id < a.id ? -1 : b.id > a.id ? 1 : 0);
+}
+
+/** DUMMY: after `cursor` in that order (the stand-in may read its own cursor; the portal never does). */
+function demoOlderThan(notification: PartnerNotification, cursor: string): boolean {
+  const [at, id] = cursor.split('~');
+  return notification.createdAt < at || (notification.createdAt === at && !!id && notification.id < id);
+}
+
+/**
+ * The signed-in login's notifications, newest first (the bell's list).
+ *
+ * BACKEND: GET /api/partner/notifications?before&limit (limit 1–100, default 30)
+ *   → { notifications, unread, nextBefore? } — `nextBefore` is an opaque
+ *   cursor: send it back unchanged (URL-encoded) as `before` for older ones.
+ */
+export async function listPartnerNotifications(
+  session: PartnerSession,
+  options: { before?: string; limit?: number } = {},
+): Promise<PartnerNotificationsPage> {
+  if (backendEnabled()) {
+    const query = [
+      ...(options.before ? [`before=${encodeURIComponent(options.before)}`] : []),
+      ...(options.limit ? [`limit=${options.limit}`] : []),
+    ].join('&');
+    return bff<PartnerNotificationsPage>('GET', `/notifications${query ? `?${query}` : ''}`);
+  }
+
+  await pause(200);
+  const { inbox } = demoInbox(session);
+  const limit = Math.min(Math.max(1, Math.floor(options.limit ?? 30)), 100);
+  const sorted = [...inbox].sort(demoNewestFirst);
+  const before = options.before;
+  const older = before ? sorted.filter((notification) => demoOlderThan(notification, before)) : sorted;
+  const page = older.slice(0, limit);
+  return {
+    notifications: structuredClone(page),
+    unread: unreadIn(inbox),
+    ...(older.length > limit ? { nextBefore: demoCursor(page[page.length - 1]) } : {}),
+  };
+}
+
+/** BACKEND: GET /api/partner/notifications/unread → { unread } (the bell asks every minute while the tab is visible). */
+export async function getUnreadNotificationCount(session: PartnerSession): Promise<number> {
+  if (backendEnabled()) return (await bff<{ unread: number }>('GET', '/notifications/unread')).unread;
+  return unreadIn(demoInbox(session).inbox);
+}
+
+/** BACKEND: POST /api/partner/notifications/read { ids? } (none = all) → { unread }. */
+export async function markNotificationsRead(session: PartnerSession, ids?: readonly string[]): Promise<number> {
+  if (backendEnabled()) {
+    return (await bff<{ unread: number }>('POST', '/notifications/read', ids ? { ids: [...ids] } : {})).unread;
+  }
+
+  await pause(150);
+  const { state, inbox } = demoInbox(session);
+  for (const notification of inbox) if (!ids || ids.includes(notification.id)) notification.read = true;
+  persist(state);
+  return unreadIn(inbox);
+}
+
+function demoNotificationSettings(session: PartnerSession, state: DemoState, record: DemoNotificationRecord): PartnerNotificationSettings {
+  const outlets = ownOutlets(state, session.partner.id);
+  const recipients = activeLogins(state, session.partner.id).map((login) => {
+    const outletName = login.role === 'cashier' ? outlets.find((outlet) => outlet.id === login.outletId)?.name : undefined;
+    return {
+      userId: login.userId,
+      name: login.name,
+      role: login.role,
+      ...(outletName ? { outletName } : {}),
+      selected: record.recipients ? record.recipients.includes(login.userId) : login.role === 'owner',
+    };
+  });
+  return {
+    recipients,
+    receivesAlerts: recipients.some((recipient) => recipient.userId === session.user.userId && recipient.selected),
+    canEdit: can(session.user.role, 'notifications.settings'),
+    // Nothing can push to the demo: devices are a live-portal feature.
+    push: { configured: false, devices: 0 },
+  };
+}
+
+/**
+ * Who gets booking and question alerts, whether this login does, and Web
+ * Push for its devices.
+ *
+ * BACKEND: GET /api/partner/notifications/settings → PartnerNotificationSettings
+ *   (recipients = the partner's active logins; never saved = the owners).
+ */
+export async function getNotificationSettings(session: PartnerSession): Promise<PartnerNotificationSettings> {
+  if (backendEnabled()) return bff<PartnerNotificationSettings>('GET', '/notifications/settings');
+
+  await pause(200);
+  const state = store();
+  return demoNotificationSettings(session, state, notificationRecord(state, partnerById(session.partner.id, state)));
+}
+
+/**
+ * Choose who gets alerts (owners). Counter staff on the list only get
+ * bookings at their own outlet, never questions; it applies to new alerts.
+ *
+ * BACKEND: PUT /api/partner/notifications/settings { recipientUserIds }
+ *   → PartnerNotificationSettings | 403 forbidden (not an owner)
+ *   | 422 validation (unknown or inactive logins).
+ */
+export async function saveNotificationSettings(
+  session: PartnerSession,
+  input: PartnerNotificationSettingsInput,
+): Promise<PartnerNotificationSettings> {
+  if (backendEnabled()) return bff<PartnerNotificationSettings>('PUT', '/notifications/settings', input);
+
+  await pause(300);
+  if (!can(session.user.role, 'notifications.settings')) {
+    throw new PartnerApiError('Only the account owner can choose who gets booking alerts.', 403, 'forbidden');
+  }
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  const known = new Set(activeLogins(state, account.id).map((login) => login.userId));
+  const ids = [...new Set(input.recipientUserIds.map((id) => id.trim()))];
+  if (ids.some((id) => !known.has(id))) {
+    throw new PartnerApiError('Pick active logins of your team to get booking alerts.', 422, 'validation');
+  }
+  const record = notificationRecord(state, account);
+  const before = record.recipients ?? activeLogins(state, account.id).filter((login) => login.role === 'owner').map((login) => login.userId);
+  // Nothing new happens in the demo, so a login just added gets today's alerts made again (once).
+  for (const userId of ids) if (!before.includes(userId)) delete record.inbox[userId];
+  record.recipients = ids;
+  persist(state);
+  return demoNotificationSettings(session, state, record);
+}
+
+/**
+ * Turn Web Push on for this browser (its PushSubscription.toJSON()). A
+ * browser belongs to the login that turned it on last; a login has at most
+ * 10. Returns the login's device count.
+ *
+ * DUMMY: nothing can push to the demo, so this answers like a server without
+ *   Web Push keys (the settings say so first).
+ * BACKEND: POST /api/partner/notifications/push-subscriptions
+ *   { endpoint, keys: { p256dh, auth } } as the browser made them → { devices }
+ *   | 400 invalid_input (details.field "endpoint": not one of the browser push
+ *   services the server sends to — pushDevice.ts words it for the partner).
+ */
+export async function savePushSubscription(session: PartnerSession, input: PartnerPushSubscriptionInput): Promise<number> {
+  if (backendEnabled()) return (await bff<{ devices: number }>('POST', '/notifications/push-subscriptions', input)).devices;
+
+  await pause(200);
+  throw new PartnerApiError('Device notifications work on the live portal only.', 503, 'not_configured');
+}
+
+/** BACKEND: DELETE /api/partner/notifications/push-subscriptions { endpoint } → { devices } (this login's). */
+export async function removePushSubscription(session: PartnerSession, endpoint: string): Promise<number> {
+  if (backendEnabled()) {
+    return (await bff<{ devices: number }>('DELETE', '/notifications/push-subscriptions', { endpoint })).devices;
+  }
+  return 0;
 }
 
 const DEMO_IMAGE_EDGE: Record<PartnerMediaKind, number> = { logo: 320, cover: 1280, gallery: 960, brochure: 1600 };

@@ -1,5 +1,6 @@
 'use client';
 
+import { usePathname, useRouter } from 'next/navigation';
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { ArrowLeft, CalendarDays, Inbox, Loader2, Lock, MapPin, MessagesSquare, RotateCcw, Send, Users } from 'lucide-react';
 import { PARTNER_PORTAL_CONFIG } from '@web/lib/partner/config';
@@ -45,11 +46,23 @@ function QueryStatusBadge({ status }: { status: VenueQueryStatus }) {
   return <span className={`inline-flex whitespace-nowrap rounded-full px-2 py-0.5 text-[11px] font-semibold ${style.className}`}>{style.label}</span>;
 }
 
-/** Questions groups send from the Partner page in the app, and the replies. */
-export default function PartnerQueries() {
+/**
+ * Questions groups send from the Partner page in the app, and the replies.
+ * `linkedQueryId`: ?query=<id> from a notification — opened even when the
+ * filter hides it (the thread loads by id).
+ */
+export default function PartnerQueries({ linkedQueryId = null }: { linkedQueryId?: string | null }) {
   const session = useSignedInPartner();
+  const router = useRouter();
+  const pathname = usePathname();
   const [filter, setFilter] = useState<Filter>('all');
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [selectedId, setSelectedId] = useState<string | null>(linkedQueryId);
+  const [linked, setLinked] = useState(linkedQueryId);
+  if (linkedQueryId !== linked) {
+    // Another notification for this page: open its thread.
+    setLinked(linkedQueryId);
+    if (linkedQueryId) setSelectedId(linkedQueryId);
+  }
   const list = usePartnerQuery(
     () => listVenueQueries(session, filter === 'all' ? [] : [filter]),
     `${session.partner.id}:queries:${filter}`,
@@ -60,6 +73,12 @@ export default function PartnerQueries() {
 
   function patch(updated: PartnerVenueQuery) {
     list.setData((current) => (current ? current.map((query) => (query.id === updated.id ? updated : query)) : current));
+  }
+
+  function select(queryId: string | null) {
+    setSelectedId(queryId);
+    // Leaving the linked thread drops ?query=, so the same notification opens it again.
+    if (linkedQueryId && queryId !== linkedQueryId) router.replace(pathname, { scroll: false });
   }
 
   return (
@@ -102,7 +121,7 @@ export default function PartnerQueries() {
                       <button
                         type="button"
                         aria-current={active ? 'true' : undefined}
-                        onClick={() => setSelectedId(query.id)}
+                        onClick={() => select(query.id)}
                         className={`flex w-full gap-3 rounded-md px-2 py-3 text-left transition-colors ${active ? 'bg-surface-2' : 'hover:bg-surface-2'}`}
                       >
                         <span
@@ -142,7 +161,7 @@ export default function PartnerQueries() {
               queryId={selectedId}
               initial={selected}
               onChange={patch}
-              onBack={() => setSelectedId(null)}
+              onBack={() => select(null)}
             />
           ) : (
             <EmptyState icon={MessagesSquare} title="Pick a query" body="Open a query to read the conversation and reply." />
