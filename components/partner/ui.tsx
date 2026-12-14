@@ -1,7 +1,8 @@
 'use client';
 
-import { useEffect, useRef, type ComponentType, type ReactNode } from 'react';
-import { AlertTriangle, Loader2 } from 'lucide-react';
+import Link from 'next/link';
+import { useEffect, useId, useRef, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
+import { AlertTriangle, CheckCircle2, Loader2, X } from 'lucide-react';
 import { site } from '@content/site';
 import { CHANNEL_DETAILS, INTEGRATION_STATUS_DETAILS } from '@web/lib/partner/channels';
 import type { CampaignStatus, IntegrationStatus, PartnerAccount, RedemptionChannel } from '@web/lib/partner/types';
@@ -12,6 +13,11 @@ export const inputClass =
   'disabled:opacity-60';
 
 export const labelClass = 'mb-1.5 block text-sm font-semibold text-ink';
+
+/** inputClass at another width (a second width utility wouldn't reliably beat w-full). */
+export function inputClassWithWidth(width: string): string {
+  return inputClass.replace('w-full', width);
+}
 
 export const hintClass = 'mt-1 text-xs text-ink-muted';
 
@@ -180,17 +186,39 @@ export function LoadingBlock({ label = 'Loading…' }: { label?: string }) {
   );
 }
 
-export function ErrorNote({ message, onRetry }: { message: string; onRetry?: () => void }) {
+export function ErrorNote({ message, onRetry, details }: { message: string; onRetry?: () => void; details?: ReactNode }) {
   return (
     <div role="alert" className="flex flex-wrap items-center gap-3 rounded-md border border-down bg-down-tint px-4 py-3 text-sm text-ink">
       <AlertTriangle className="h-4 w-4 flex-none text-down" aria-hidden="true" />
-      <span className="flex-1">{message}</span>
+      <div className="min-w-0 flex-1">
+        {message}
+        {details ? <div className="mt-1">{details}</div> : null}
+      </div>
       {onRetry ? (
         <button type="button" onClick={onRetry} className={ghostButtonClass}>
           Try again
         </button>
       ) : null}
     </div>
+  );
+}
+
+/** ErrorNote details for 409 bookings_exist: the bookings a change would move off the slots. */
+export function AffectedBookingRefs({ refs }: { refs: readonly string[] }) {
+  return (
+    <>
+      <span className="text-ink-muted">Affected bookings: </span>
+      {refs.map((ref, index) => (
+        <span key={ref}>
+          {index > 0 ? ', ' : ''}
+          <span className="font-mono text-xs font-semibold">{ref}</span>
+        </span>
+      ))}{' '}
+      ·{' '}
+      <Link href="/partner/venue-bookings" className="font-semibold text-profile hover:underline">
+        See bookings
+      </Link>
+    </>
   );
 }
 
@@ -366,5 +394,259 @@ export function IntegrationStatusBadge({ status }: { status: IntegrationStatus }
       {status === 'live' ? <span className="h-1.5 w-1.5 rounded-full bg-current" aria-hidden="true" /> : null}
       {detail.label}
     </span>
+  );
+}
+
+export function SuccessNote({ children }: { children: ReactNode }) {
+  return (
+    <p role="status" className="inline-flex items-center gap-1.5 text-sm font-medium text-ok">
+      <CheckCircle2 className="h-4 w-4 flex-none" aria-hidden="true" />
+      {children}
+    </p>
+  );
+}
+
+/** On/off control; name it with `label` or point `labelledBy` at visible text. */
+export function Switch({
+  checked,
+  onChange,
+  label,
+  labelledBy,
+  describedBy,
+  disabled = false,
+}: {
+  checked: boolean;
+  onChange: (checked: boolean) => void;
+  label?: string;
+  labelledBy?: string;
+  describedBy?: string;
+  disabled?: boolean;
+}) {
+  return (
+    <button
+      type="button"
+      role="switch"
+      aria-checked={checked}
+      aria-label={labelledBy ? undefined : label}
+      aria-labelledby={labelledBy}
+      aria-describedby={describedBy}
+      disabled={disabled}
+      onClick={() => onChange(!checked)}
+      className={`relative h-7 w-12 flex-none rounded-full border transition-colors disabled:cursor-not-allowed disabled:opacity-50 ${
+        checked ? 'border-profile bg-profile' : 'border-line-strong bg-surface-2'
+      }`}
+    >
+      <span
+        aria-hidden="true"
+        className={`absolute left-0 top-1 h-5 w-5 rounded-full bg-white shadow-sm transition-transform ${checked ? 'translate-x-6' : 'translate-x-1'}`}
+      />
+    </button>
+  );
+}
+
+/** Multi-select pill (amenities, weekdays, status filters). */
+export function ToggleChip({
+  pressed,
+  onClick,
+  disabled = false,
+  children,
+}: {
+  pressed: boolean;
+  onClick: () => void;
+  disabled?: boolean;
+  children: ReactNode;
+}) {
+  return (
+    <button
+      type="button"
+      aria-pressed={pressed}
+      onClick={onClick}
+      disabled={disabled}
+      className={`inline-flex min-h-9 items-center gap-1.5 rounded-full border px-3.5 text-sm font-semibold transition-colors disabled:cursor-not-allowed disabled:opacity-55 ${
+        pressed ? 'border-profile bg-profile-tint text-ink' : 'border-line-strong text-ink-muted hover:text-ink'
+      }`}
+    >
+      {children}
+    </button>
+  );
+}
+
+/** Single choice from a few options; arrow keys move between them (ARIA radio group). */
+export function SegmentedControl<T extends string>({
+  label,
+  options,
+  value,
+  onChange,
+  disabled = false,
+}: {
+  label: string;
+  options: readonly { value: T; label: ReactNode }[];
+  value: T;
+  onChange: (value: T) => void;
+  disabled?: boolean;
+}) {
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const selected = Math.max(
+    0,
+    options.findIndex((option) => option.value === value),
+  );
+
+  function handleKeyDown(event: ReactKeyboardEvent<HTMLButtonElement>, index: number) {
+    const step = event.key === 'ArrowRight' || event.key === 'ArrowDown' ? 1 : event.key === 'ArrowLeft' || event.key === 'ArrowUp' ? -1 : 0;
+    if (!step) return;
+    event.preventDefault();
+    const next = (index + step + options.length) % options.length;
+    onChange(options[next].value);
+    refs.current[next]?.focus();
+  }
+
+  return (
+    <div role="radiogroup" aria-label={label} className="inline-flex max-w-full flex-wrap gap-1 rounded-full border border-line bg-bg-elev p-1">
+      {options.map((option, index) => {
+        const checked = index === selected;
+        return (
+          <button
+            key={option.value}
+            ref={(element) => {
+              refs.current[index] = element;
+            }}
+            type="button"
+            role="radio"
+            aria-checked={checked}
+            tabIndex={checked ? 0 : -1}
+            disabled={disabled}
+            onClick={() => onChange(option.value)}
+            onKeyDown={(event) => handleKeyDown(event, index)}
+            className={`min-h-9 rounded-full px-3.5 text-sm font-semibold transition-colors disabled:cursor-not-allowed ${
+              checked ? 'bg-ink text-bg' : 'text-ink-muted hover:text-ink'
+            }`}
+          >
+            {option.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+const FOCUSABLE =
+  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
+/**
+ * Modal for details and short forms: a bottom sheet on phones, centred from
+ * `sm`. Escape, the close button and the backdrop dismiss it unless `busy`;
+ * focus stays inside and returns to the opener on close.
+ */
+export function Dialog({
+  open,
+  title,
+  description,
+  onClose,
+  busy = false,
+  wide = false,
+  footer,
+  children,
+}: {
+  open: boolean;
+  title: ReactNode;
+  description?: ReactNode;
+  onClose: () => void;
+  busy?: boolean;
+  wide?: boolean;
+  footer?: ReactNode;
+  children: ReactNode;
+}) {
+  const titleId = useId();
+  const descriptionId = useId();
+  const dialogRef = useRef<HTMLDivElement>(null);
+  const latest = useRef({ busy, onClose });
+
+  useEffect(() => {
+    latest.current = { busy, onClose };
+  });
+
+  // Keyed on `open` only, so re-renders while open don't move focus around.
+  useEffect(() => {
+    if (!open) return;
+    const previous = document.activeElement as HTMLElement | null;
+    dialogRef.current?.focus();
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape' && !latest.current.busy) {
+        event.preventDefault();
+        latest.current.onClose();
+        return;
+      }
+      if (event.key !== 'Tab' || !dialogRef.current) return;
+      const focusable = [...dialogRef.current.querySelectorAll<HTMLElement>(FOCUSABLE)];
+      if (focusable.length === 0) {
+        event.preventDefault();
+        return;
+      }
+      const first = focusable[0];
+      const last = focusable[focusable.length - 1];
+      const active = document.activeElement;
+      if (event.shiftKey && (active === first || active === dialogRef.current)) {
+        event.preventDefault();
+        last.focus();
+      } else if (!event.shiftKey && (active === last || !dialogRef.current.contains(active))) {
+        event.preventDefault();
+        first.focus();
+      }
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      previous?.focus();
+    };
+  }, [open]);
+
+  if (!open) return null;
+  return (
+    <div
+      className="fixed inset-0 z-[100] flex items-end justify-center bg-black/55 sm:items-center sm:p-6"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget && !busy) onClose();
+      }}
+    >
+      <div
+        ref={dialogRef}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby={titleId}
+        aria-describedby={description ? descriptionId : undefined}
+        tabIndex={-1}
+        className={`flex max-h-[92dvh] w-full flex-col rounded-t-lg border border-line-strong bg-surface shadow-pop focus:outline-none sm:rounded-lg ${
+          wide ? 'sm:max-w-2xl' : 'sm:max-w-lg'
+        }`}
+      >
+        <div className="flex items-start justify-between gap-3 border-b border-line px-5 py-4">
+          <div className="min-w-0">
+            <h2 id={titleId} className="font-display text-lg font-bold text-ink">
+              {title}
+            </h2>
+            {description ? (
+              <div id={descriptionId} className="mt-0.5 text-sm text-ink-muted">
+                {description}
+              </div>
+            ) : null}
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={busy}
+            aria-label="Close"
+            className="inline-flex h-11 w-11 flex-none items-center justify-center rounded-md text-ink-muted hover:bg-surface-2 hover:text-ink disabled:opacity-50"
+          >
+            <X className="h-5 w-5" aria-hidden="true" />
+          </button>
+        </div>
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">{children}</div>
+        {footer ? (
+          <div className="border-t border-line px-5 pt-4" style={{ paddingBottom: 'max(1rem, env(safe-area-inset-bottom))' }}>
+            {footer}
+          </div>
+        ) : null}
+      </div>
+    </div>
   );
 }

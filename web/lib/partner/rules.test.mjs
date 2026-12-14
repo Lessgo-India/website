@@ -303,6 +303,27 @@ test('gates portal areas by channel and issues counter staff only in store', () 
   assert.equal(can('cashier', 'sales'), false);
 });
 
+test('gates the Partner page, venue bookings and queries like the offers service', () => {
+  for (const channels of [['in_store'], ['online_code'], ['api_booking']]) {
+    assert.equal(hasFeature(channels, 'venue_page'), true, channels.join());
+    assert.equal(hasFeature(channels, 'queries'), true, channels.join());
+  }
+  assert.equal(hasFeature(['in_store'], 'bookings'), true);
+  assert.equal(hasFeature(['online_code', 'api_booking'], 'bookings'), false);
+
+  for (const permission of ['venue', 'venue.write', 'bookings', 'bookings.setup', 'payouts', 'queries']) {
+    assert.equal(can('owner', permission), true, permission);
+  }
+  for (const permission of ['venue', 'venue.write', 'bookings', 'bookings.setup', 'queries']) {
+    assert.equal(can('manager', permission), true, permission);
+  }
+  assert.equal(can('manager', 'payouts'), false);
+  assert.equal(can('cashier', 'bookings'), true);
+  for (const permission of ['venue', 'venue.write', 'bookings.setup', 'payouts', 'queries']) {
+    assert.equal(can('cashier', permission), false, permission);
+  }
+});
+
 test('scopes roles and only honours same-portal redirects', () => {
   assert.equal(can('owner', 'integrations'), true);
   assert.equal(can('manager', 'integrations'), false);

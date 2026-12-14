@@ -2,11 +2,15 @@
 
 import Link from 'next/link';
 import { usePathname } from 'next/navigation';
-import { useState, type ComponentType, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ComponentType, type ReactNode } from 'react';
 import {
+  CalendarCheck,
+  Ellipsis,
   LayoutDashboard,
   LogOut,
   Megaphone,
+  MessagesSquare,
+  PanelsTopLeft,
   PlugZap,
   Plus,
   Receipt,
@@ -37,14 +41,18 @@ interface NavItem {
 }
 
 // The partner type (redemption channels, set at onboarding) decides which
-// areas exist: outlets and the Redeem counter for in-store partners, Orders /
-// Bookings and Integrations for online ones.
+// areas exist: outlets, the Redeem counter and venue bookings for in-store
+// partners, Orders / Bookings and Integrations for online ones. Every partner
+// has a Partner page and answers queries from groups.
 const NAVIGATION: readonly NavItem[] = [
   { href: '/partner/dashboard', label: 'Overview', icon: LayoutDashboard, permission: 'overview' },
   { href: '/partner/campaigns', label: 'Campaigns', icon: Megaphone, permission: 'campaigns' },
   { href: '/partner/redeem', label: 'Redeem', icon: ScanLine, permission: 'redeem', feature: 'redeem' },
   { href: '/partner/sales', label: 'Orders', icon: Receipt, permission: 'sales', feature: 'sales' },
   { href: '/partner/outlets', label: 'Outlets', icon: Store, permission: 'outlets', feature: 'outlets' },
+  { href: '/partner/page', label: 'Partner page', icon: PanelsTopLeft, permission: 'venue', feature: 'venue_page', mobileLabel: 'Page' },
+  { href: '/partner/venue-bookings', label: 'Venue bookings', icon: CalendarCheck, permission: 'bookings', feature: 'bookings', mobileLabel: 'Bookings' },
+  { href: '/partner/queries', label: 'Queries', icon: MessagesSquare, permission: 'queries', feature: 'queries' },
   { href: '/partner/integrations', label: 'Integrations', icon: PlugZap, permission: 'integrations', feature: 'integrations', mobileLabel: 'Connect' },
   { href: '/partner/settings', label: 'Settings', icon: Settings, permission: 'settings' },
 ];
@@ -52,6 +60,8 @@ const NAVIGATION: readonly NavItem[] = [
 const ROLE_LABEL: Record<PartnerRole, string> = { owner: 'Owner', manager: 'Manager', cashier: 'Counter staff' };
 
 const MOBILE_COLUMNS = ['', 'grid-cols-1', 'grid-cols-2', 'grid-cols-3', 'grid-cols-4', 'grid-cols-5', 'grid-cols-6'];
+/** Phone tab bar slots; beyond this the last slot becomes "More". */
+const MAX_TABS = 6;
 
 function isActive(pathname: string, href: string): boolean {
   return pathname === href || pathname.startsWith(`${href}/`);
@@ -67,8 +77,17 @@ export default function PartnerShell({ children }: { children: ReactNode }) {
   const items = NAVIGATION.filter(
     (item) => can(session.user.role, item.permission) && (!item.feature || hasFeature(channels, item.feature)),
   ).map((item) => (item.href === '/partner/sales' ? { ...item, label: salesLabel(channels) ?? item.label } : item));
-  // Phones: Settings lives in the header so hybrid partners' tab bar stays at six or fewer.
+  // Phones: Settings lives in the header, and past six tabs the rest move under "More".
   const tabItems = items.filter((item) => item.href !== '/partner/settings');
+  const overflowing = tabItems.length > MAX_TABS;
+  const visibleTabs = overflowing ? tabItems.slice(0, MAX_TABS - 1) : tabItems;
+  const moreItems = overflowing ? tabItems.slice(MAX_TABS - 1) : [];
+  const moreActive = moreItems.some((item) => isActive(pathname, item.href));
+  const tabColumns = visibleTabs.length + (overflowing ? 1 : 0);
+  const tabLabel = (item: NavItem) =>
+    item.mobileLabel && !tabItems.some((other) => other !== item && (other.mobileLabel ?? other.label) === item.mobileLabel)
+      ? item.mobileLabel
+      : item.label;
   const settingsActive = isActive(pathname, '/partner/settings');
   const current = items.find((item) => isActive(pathname, item.href)) ?? items[0];
 
@@ -209,9 +228,9 @@ export default function PartnerShell({ children }: { children: ReactNode }) {
 
       <nav
         aria-label="Partner portal"
-        className={`partner-bottom-nav fixed inset-x-0 bottom-0 z-50 grid border-t border-line bg-surface/95 backdrop-blur lg:hidden ${MOBILE_COLUMNS[tabItems.length]}`}
+        className={`partner-bottom-nav fixed inset-x-0 bottom-0 z-50 grid border-t border-line bg-surface/95 backdrop-blur lg:hidden ${MOBILE_COLUMNS[tabColumns]}`}
       >
-        {tabItems.map((item) => {
+        {visibleTabs.map((item) => {
           const active = isActive(pathname, item.href);
           return (
             <Link
@@ -219,15 +238,88 @@ export default function PartnerShell({ children }: { children: ReactNode }) {
               href={item.href}
               aria-current={active ? 'page' : undefined}
               className={`flex min-h-12 flex-col items-center justify-center gap-1 rounded-md font-semibold ${
-                tabItems.length > 5 ? 'text-[10px]' : 'text-[11px]'
+                tabColumns > 5 ? 'text-[10px]' : 'text-[11px]'
               } ${active ? 'text-ink' : 'text-ink-muted'}`}
             >
               <item.icon className={`h-5 w-5 ${active ? 'text-profile' : ''}`} aria-hidden="true" />
-              <span className="max-w-full truncate px-0.5">{item.mobileLabel ?? item.label}</span>
+              <span className="max-w-full truncate px-0.5">{tabLabel(item)}</span>
             </Link>
           );
         })}
+        {overflowing ? <MoreTabs items={moreItems} active={moreActive} pathname={pathname} /> : null}
       </nav>
     </div>
+  );
+}
+
+/** The phone tab bar's last slot when there are more areas than fit. */
+function MoreTabs({ items, active, pathname }: { items: readonly NavItem[]; active: boolean; pathname: string }) {
+  const [open, setOpen] = useState(false);
+  const buttonRef = useRef<HTMLButtonElement>(null);
+  const panelRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      setOpen(false);
+      buttonRef.current?.focus();
+    };
+    const handlePointerDown = (event: PointerEvent) => {
+      const target = event.target as Node;
+      if (!panelRef.current?.contains(target) && !buttonRef.current?.contains(target)) setOpen(false);
+    };
+    document.addEventListener('keydown', handleKeyDown);
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => {
+      document.removeEventListener('keydown', handleKeyDown);
+      document.removeEventListener('pointerdown', handlePointerDown);
+    };
+  }, [open]);
+
+  return (
+    <>
+      <button
+        ref={buttonRef}
+        type="button"
+        aria-expanded={open}
+        aria-controls="partner-more-tabs"
+        onClick={() => setOpen((value) => !value)}
+        className={`flex min-h-12 flex-col items-center justify-center gap-1 rounded-md text-[10px] font-semibold ${
+          active || open ? 'text-ink' : 'text-ink-muted'
+        }`}
+      >
+        <Ellipsis className={`h-5 w-5 ${active ? 'text-profile' : ''}`} aria-hidden="true" />
+        More
+      </button>
+      {open ? (
+        <div
+          ref={panelRef}
+          id="partner-more-tabs"
+          className="absolute bottom-full right-2 mb-2 w-60 rounded-lg border border-line-strong bg-surface p-1.5 shadow-pop"
+        >
+          <ul>
+            {items.map((item) => {
+              const current = isActive(pathname, item.href);
+              return (
+                <li key={item.href}>
+                  <Link
+                    href={item.href}
+                    aria-current={current ? 'page' : undefined}
+                    onClick={() => setOpen(false)}
+                    className={`flex min-h-12 items-center gap-3 rounded-md px-3 text-sm font-semibold ${
+                      current ? 'bg-ink text-bg' : 'text-ink hover:bg-surface-2'
+                    }`}
+                  >
+                    <item.icon className="h-4 w-4" aria-hidden="true" />
+                    {item.label}
+                  </Link>
+                </li>
+              );
+            })}
+          </ul>
+        </div>
+      ) : null}
+    </>
   );
 }

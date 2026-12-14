@@ -24,7 +24,9 @@ The Lessgo website. It does four jobs:
    Vibes tray (State/District, age and gender targeting). In-store partners
    redeem guests' vouchers at the counter; online partners (shops,
    ticketing/travel platforms) see their orders or bookings and connect their
-   checkout or booking API under Integrations. Demo logins are listed on
+   checkout or booking API under Integrations. Every partner edits a public
+   Partner page and answers groups' queries; in-store partners also take
+   Lessgo-hosted venue bookings per outlet. Demo logins are listed on
    `/partner/login`, and logins issued from Admin → Partners work there in the
    same browser. The backend switch-over steps are in
    `web/lib/partner/config.ts` and `web/lib/adminPartnersApi.ts`.
@@ -271,12 +273,16 @@ the browser until the site is built with
 | `POST /api/partner/login/first-password` | `POST /partner-auth/first-password` | set (token stripped) |
 | `GET /api/partner/session` | `GET /partner-auth/session` | cleared on a 401 |
 | `POST /api/partner/logout` | `POST /partner-auth/logout` | always cleared (204) |
+| `POST /api/partner/media` | `POST /partner-media` (multipart `kind` + `file`) | sent as `x-partner-session`; cleared on a 401 |
 | `GET/POST/PUT/PATCH/DELETE /api/partner/<path>` | same method on `/partner/<path>` + query | sent as `x-partner-session`; cleared on a 401 |
 
 Only `x-partner-session`, `idempotency-key`, `x-partner-client-ip`,
 `x-request-id` and `content-type` are forwarded. Mutations must be same-origin
 JSON (64 KB max), paths are plain `[A-Za-z0-9_.:-]` segments, and gateway
 statuses and JSON bodies (`message`, `code`, `details`) pass through unchanged.
+The two uploads are the exception to JSON: the public application logo and
+Partner page media, one file per request — `kind` `logo`, `cover` or `gallery`
+takes a JPG, PNG or WebP up to 10 MB, `brochure` a PDF or image up to 25 MB.
 
 Submitting a campaign and confirming a redemption send an `Idempotency-Key`
 that names the user's action, not the request: the campaign wizard and the
@@ -310,6 +316,25 @@ Without `PARTNER_GATEWAY_URL` (or its fallbacks) and `PARTNER_GATEWAY_KEY`,
 `/api/partner/*` answers `503 not_configured`. Run `npm run test:partner` for
 the BFF and portal rules and `npm run test:admin-policy` for the admin
 allowlist and the admin/portal Content-Security-Policy.
+
+### Partner page, venue bookings & queries
+
+| Page | Who | Calls (`/api/partner/…`) |
+| --- | --- | --- |
+| `/partner/page` — public page editor with a live phone preview | owners, managers | `venue-profile` (GET/PUT), `venue-profile/publish`, `media` |
+| `/partner/venue-bookings` — bookings and their actions | owners, managers; cashiers see their outlet | `bookings`, `bookings/:id`, `bookings/:id/actions` |
+| `/partner/venue-bookings/setup` — one booking type per outlet, days off, availability preview; payment details for owners | owners, managers | `booking-setup` (+ `/:outletId`, `/dates`, `/availability`), `payout` |
+| `/partner/queries` — inbox and replies | owners, managers | `queries`, `queries/:id`, `queries/:id/messages` |
+
+Venue bookings exist for in-store partners only; every partner type has a page
+and queries. The shapes are in
+[`web/lib/partner/venueTypes.ts`](web/lib/partner/venueTypes.ts), mirrored
+from `backend-offers-service`. Saving the page's hours or an outlet's setup can
+answer `409 bookings_exist` with `details.refs` when the change would move
+active upcoming bookings off the slots; both editors show the message and the
+refs. Renaming a unit keeps its `id` and is always allowed. In dummy mode the
+bookings are re-made for the current day each day, and uploads stay in the
+browser (images shrunk to data URLs, PDFs as object URLs for that tab).
 
 ## 📂 Project structure
 

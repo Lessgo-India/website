@@ -12,7 +12,12 @@
  * admin (/admin/partners…) routes, so partnerApi.ts and adminPartnersApi.ts
  * pass them through unmapped. Only the external Partner API and webhooks are
  * snake_case.
+ *
+ * The Partner page and venue-booking shapes (venue-profile, booking-setup,
+ * payout, bookings, queries) live in venueTypes.ts and are re-exported here.
  */
+
+export type * from './venueTypes';
 
 export type OfferDiscountType = 'flat' | 'percent' | 'bogo' | 'freebie';
 

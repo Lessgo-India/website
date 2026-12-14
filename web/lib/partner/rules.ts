@@ -603,12 +603,48 @@ export type PartnerPermission =
   | 'redeem'
   | 'sales'
   | 'settings'
-  | 'integrations';
+  | 'integrations'
+  | 'venue'
+  | 'venue.write'
+  | 'bookings'
+  | 'bookings.setup'
+  | 'payouts'
+  | 'queries';
 
 const ROLE_PERMISSIONS: Record<PartnerRole, readonly PartnerPermission[]> = {
-  owner: ['overview', 'campaigns', 'campaigns.write', 'outlets', 'outlets.write', 'redeem', 'sales', 'settings', 'integrations'],
-  manager: ['overview', 'campaigns', 'campaigns.write', 'outlets', 'redeem', 'sales', 'settings'],
-  cashier: ['redeem', 'settings'],
+  owner: [
+    'overview',
+    'campaigns',
+    'campaigns.write',
+    'outlets',
+    'outlets.write',
+    'redeem',
+    'sales',
+    'settings',
+    'integrations',
+    'venue',
+    'venue.write',
+    'bookings',
+    'bookings.setup',
+    'payouts',
+    'queries',
+  ],
+  manager: [
+    'overview',
+    'campaigns',
+    'campaigns.write',
+    'outlets',
+    'redeem',
+    'sales',
+    'settings',
+    'venue',
+    'venue.write',
+    'bookings',
+    'bookings.setup',
+    'queries',
+  ],
+  // Counter staff run the door: today's bookings at their own outlet.
+  cashier: ['redeem', 'settings', 'bookings'],
 };
 
 export function can(role: PartnerRole, permission: PartnerPermission): boolean {
@@ -616,13 +652,18 @@ export function can(role: PartnerRole, permission: PartnerPermission): boolean {
 }
 
 /** Portal areas that only exist for some redemption channels. */
-export type PartnerFeature = 'outlets' | 'redeem' | 'sales' | 'integrations';
+export type PartnerFeature = 'outlets' | 'redeem' | 'sales' | 'integrations' | 'venue_page' | 'bookings' | 'queries';
 
 const FEATURE_CHANNELS: Record<PartnerFeature, readonly RedemptionChannel[]> = {
   outlets: ['in_store'],
   redeem: ['in_store'],
   sales: ['online_code', 'api_booking'],
   integrations: ['online_code', 'api_booking'],
+  // Every partner has a Partner page and can get questions from groups.
+  venue_page: ['in_store', 'online_code', 'api_booking'],
+  queries: ['in_store', 'online_code', 'api_booking'],
+  // Lessgo-hosted bookings happen at outlets.
+  bookings: ['in_store'],
 };
 
 export function hasFeature(channels: readonly RedemptionChannel[], feature: PartnerFeature): boolean {

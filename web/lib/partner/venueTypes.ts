@@ -1,0 +1,565 @@
+/**
+ * Partner venues ("Partner page") and Lessgo-hosted venue bookings — the
+ * portal's API contracts (camelCase JSON), re-exported from types.ts.
+ *
+ * Mirrors the portal shapes of backend-offers-service
+ * src/common/types.venues.ts (the app-only shapes stay there and in
+ * lessgo-react-native types/venues.ts) — keep the names and fields in sync.
+ *
+ * A venue is a partner OUTLET; the Partner page is the brand-level profile.
+ * Venues are in India: days are IST calendar days ("YYYY-MM-DD"), times of day
+ * are IST "HH:MM" (24 h), instants are ISO strings, money is integer paise
+ * (`…Minor`) and percentages basis points (`…Bp`).
+ *
+ * Unlike `api_booking` (bookings through the partner's OWN booking API), these
+ * bookings are run by Lessgo: the partner configures what can be booked and
+ * Lessgo holds capacity, confirms and tracks payment.
+ */
+import type { PartnerOutlet } from './types';
+
+// ── Partner page ────────────────────────────────────────────────────────────
+
+export type VenueType =
+  | 'cafe'
+  | 'restaurant'
+  | 'bar_pub'
+  | 'club_lounge'
+  | 'rooftop'
+  | 'gaming_arcade'
+  | 'sports_turf'
+  | 'sports_court'
+  | 'banquet_hall'
+  | 'party_hall'
+  | 'farmhouse_villa'
+  | 'coworking'
+  | 'studio'
+  | 'comedy_theatre'
+  | 'cinema'
+  | 'adventure_park'
+  | 'escape_room'
+  | 'spa_wellness'
+  | 'other';
+
+export type VenueAmenity =
+  | 'parking'
+  | 'valet'
+  | 'wheelchair'
+  | 'wifi'
+  | 'air_conditioned'
+  | 'outdoor_seating'
+  | 'live_music'
+  | 'dj'
+  | 'alcohol'
+  | 'veg_only'
+  | 'pet_friendly'
+  | 'smoking_area'
+  | 'projector'
+  | 'sound_system'
+  | 'kids_friendly'
+  | 'changing_rooms'
+  | 'floodlights'
+  | 'catering'
+  | 'power_backup';
+
+export type WeekdayKey = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
+
+/**
+ * One opening interval, IST "HH:MM". `close` at or before `open` means the
+ * venue closes after midnight (e.g. 18:00–02:00); "24:00" is midnight.
+ */
+export interface OpeningInterval {
+  open: string;
+  close: string;
+}
+
+/** Every weekday; an empty list = closed that day. At most 3 intervals a day. */
+export type WorkingHours = Record<WeekdayKey, OpeningInterval[]>;
+
+/** Public contact details shown on the Partner page (not the account contact). */
+export interface VenueContacts {
+  /** Indian phone number, digits only (10 digits, e.g. "8041234567"). */
+  phone?: string;
+  /** 10-digit Indian mobile on WhatsApp. */
+  whatsapp?: string;
+  email?: string;
+  /** https URL. */
+  website?: string;
+  /** Instagram handle without "@". */
+  instagram?: string;
+}
+
+export type VenueBrochureKind = 'pdf' | 'image';
+
+export interface VenueBrochure {
+  /** "bro_…". */
+  id: string;
+  /** e.g. "Party packages 2026". */
+  title: string;
+  /** https URL of the uploaded file. */
+  url: string;
+  kind: VenueBrochureKind;
+  uploadedAt: string;
+}
+
+/** ₹ … ₹₹₹₹. */
+export type VenuePriceLevel = 1 | 2 | 3 | 4;
+
+/** The partner's page as the portal edits it (GET /api/partner/venue-profile). */
+export interface VenueProfile {
+  partnerId: string;
+  published: boolean;
+  publishedAt?: string;
+  venueType?: VenueType;
+  /** ≤ 80 characters, e.g. "Craft beer & wood-fired pizza". */
+  tagline: string;
+  /** ≤ 1500 characters. */
+  about: string;
+  /** 16:9 cover image (https). */
+  coverUrl?: string;
+  /** The partner's brand logo (PartnerAccount.logoUrl) — the page's DP. */
+  logoUrl?: string;
+  /** Up to 12 images (https). */
+  galleryUrls: string[];
+  /** Up to 6 PDFs / images. */
+  brochures: VenueBrochure[];
+  workingHours: WorkingHours;
+  /** ≤ 160 characters, e.g. "Kitchen closes 30 minutes before closing". */
+  hoursNote: string;
+  contacts: VenueContacts;
+  amenities: VenueAmenity[];
+  priceLevel?: VenuePriceLevel;
+  /** Average cost for two in paise. */
+  costForTwoMinor?: number;
+  /** Districts served beyond the outlets' own (indiaGeo ids), e.g. caterers. */
+  extraDistrictIds: string[];
+  updatedAt?: string;
+  /** Partner user ID of the last editor. */
+  updatedBy?: string;
+}
+
+/** PUT /api/partner/venue-profile — everything except publication. */
+export interface VenueProfileInput {
+  venueType?: VenueType;
+  tagline: string;
+  about: string;
+  coverUrl?: string;
+  logoUrl?: string;
+  galleryUrls: string[];
+  /** Existing brochures keep their `id`; new ones omit it. */
+  brochures: { id?: string; title: string; url: string; kind: VenueBrochureKind }[];
+  workingHours: WorkingHours;
+  hoursNote: string;
+  contacts: VenueContacts;
+  amenities: VenueAmenity[];
+  priceLevel?: VenuePriceLevel;
+  costForTwoMinor?: number;
+  extraDistrictIds: string[];
+}
+
+/** A district the partner operates in ("Regions" on the page). */
+export interface VenueRegion {
+  districtId: string;
+  /** "Bengaluru Urban". */
+  name: string;
+  stateCode: string;
+  /** Active outlets in the district (0 for extra districts). */
+  outlets: number;
+}
+
+/**
+ * What blocks publishing (`missing`) and what would improve the page
+ * (`suggestions`). Outlets and hours are required for in-store partners only.
+ */
+export type VenuePublishRequirement = 'venue_type' | 'cover' | 'about' | 'contact' | 'hours' | 'outlet';
+
+export type VenuePageSuggestion = 'logo' | 'gallery' | 'brochure' | 'tagline';
+
+export interface VenueCompleteness {
+  ready: boolean;
+  missing: VenuePublishRequirement[];
+  suggestions: VenuePageSuggestion[];
+}
+
+/** GET/PUT /api/partner/venue-profile and POST …/publish. */
+export interface VenueProfileView {
+  profile: VenueProfile;
+  regions: VenueRegion[];
+  completeness: VenueCompleteness;
+}
+
+// ── Booking setup (per outlet) ──────────────────────────────────────────────
+
+/**
+ * slot  — time slots on a grid of `slotMinutes` inside working hours
+ *         (turfs, courts, bowling lanes, studios, escape rooms)
+ * table — table reservations on the same grid; one table per booking, the
+ *         smallest free table that seats the party (cafés, restaurants, bars)
+ * day   — the whole day (banquet / party halls, farmhouses, villas)
+ * seat  — seats in weekly sessions (comedy shows, screenings, workshops)
+ */
+export type VenueBookingType = 'slot' | 'table' | 'day' | 'seat';
+
+export type VenuePriceBasis = 'per_unit' | 'per_person';
+
+/** What can be booked: courts / table sizes / halls / seat tiers. */
+export interface VenueBookingUnit {
+  /** "unt_…". */
+  id: string;
+  /** "Turf A", "4-seater", "Main hall", "Front row". */
+  name: string;
+  /** Identical units per slot: courts, tables of this size, halls, seats. */
+  count: number;
+  /** Most people one unit takes (always 1 for seats). */
+  capacity: number;
+  /** Fewest people one unit is given to (tables: e.g. 3 for a 6-seater). */
+  minParty: number;
+  /** 0 = free. */
+  priceMinor: number;
+  /** Per unit (slot / table / hall / seat) or per guest. Seats are per unit. */
+  priceBasis: VenuePriceBasis;
+}
+
+/** seat: a weekly session, e.g. Fri & Sat at 20:00. */
+export interface VenueSession {
+  days: WeekdayKey[];
+  /** IST "HH:MM". */
+  start: string;
+}
+
+export type VenueApproval = 'instant' | 'manual';
+
+export interface VenueBookingRules {
+  minPartySize: number;
+  maxPartySize: number;
+  /** Bookings must start at least this long after they're made. */
+  minLeadMinutes: number;
+  /** How far ahead guests can book (days after today). */
+  maxAdvanceDays: number;
+  /** Courts per slot booking / seats per seat booking. */
+  maxUnitsPerBooking: number;
+  /** instant = confirmed at once (unless an advance is due); manual = the partner accepts. */
+  approval: VenueApproval;
+  /** Free cancellation until this many hours before the start; null = no free cancellation. */
+  freeCancellationHours: number | null;
+  /** ≤ 300 characters. */
+  cancellationNote: string;
+  /** Up to 10 lines of ≤ 200 characters. */
+  houseRules: string[];
+  /** Shown before the guest confirms, ≤ 300 characters. */
+  bookingNote: string;
+}
+
+/**
+ * free         — nothing to pay for the booking itself
+ * pay_at_venue — the price is paid at the venue
+ * upi_prepay   — an advance is paid to the partner's UPI ID before the visit;
+ *                the guest submits the UPI reference and the partner verifies
+ *                it (a payment gateway replaces this later)
+ */
+export type VenuePaymentMode = 'free' | 'pay_at_venue' | 'upi_prepay';
+
+/** upi_prepay: full price, a fixed amount, an amount per guest, or a percentage. */
+export type VenueAdvanceType = 'full' | 'fixed' | 'per_person' | 'percent';
+
+export interface VenuePaymentSetup {
+  mode: VenuePaymentMode;
+  /** upi_prepay only. */
+  advanceType?: VenueAdvanceType;
+  /** fixed / per_person (paise). */
+  advanceMinor?: number;
+  /** percent (basis points, 100 = 1%). */
+  advancePercentBp?: number;
+}
+
+/** A date the partner switched bookings off (or annotated). */
+export interface VenueDateOverride {
+  /** IST "YYYY-MM-DD". */
+  date: string;
+  /** true = no bookings that day. */
+  closed: boolean;
+  /** ≤ 120 characters, e.g. "Private event". */
+  note: string;
+}
+
+export interface VenueBookingSetup {
+  outletId: string;
+  /** Master switch: guests can book only while true. */
+  enabled: boolean;
+  type: VenueBookingType;
+  units: VenueBookingUnit[];
+  /** slot/table: slot length; seat: session length; day: unused (1440). */
+  slotMinutes: number;
+  /** seat only. */
+  sessions: VenueSession[];
+  /** day only: "HH:MM" or "" (check-in / check-out shown to guests). */
+  dayCheckIn: string;
+  dayCheckOut: string;
+  rules: VenueBookingRules;
+  payment: VenuePaymentSetup;
+  /** Today and later, sorted by date. */
+  dateOverrides: VenueDateOverride[];
+  updatedAt: string;
+}
+
+/** PUT /api/partner/booking-setup/:outletId. New units omit `id`. */
+export interface VenueBookingSetupInput {
+  enabled: boolean;
+  type: VenueBookingType;
+  units: (Omit<VenueBookingUnit, 'id'> & { id?: string })[];
+  slotMinutes: number;
+  sessions: VenueSession[];
+  dayCheckIn: string;
+  dayCheckOut: string;
+  rules: VenueBookingRules;
+  payment: VenuePaymentSetup;
+}
+
+/** PUT /api/partner/booking-setup/:outletId/dates. */
+export interface VenueDateOverrideInput {
+  date: string;
+  closed: boolean;
+  note?: string;
+}
+
+export interface PartnerBookingSetupOutlet {
+  outlet: PartnerOutlet;
+  /** null until the partner sets bookings up for this outlet. */
+  setup: VenueBookingSetup | null;
+  /** Why guests can't book this outlet right now (empty = bookable). */
+  problems: string[];
+}
+
+/** GET /api/partner/booking-setup. */
+export interface PartnerBookingSetupView {
+  outlets: PartnerBookingSetupOutlet[];
+  /** The Partner page's hours (slot / table grids use them). */
+  workingHours: WorkingHours;
+  /** Owners only (null for other roles or when nothing is saved). */
+  payout: VenuePayoutDetails | null;
+}
+
+// ── Availability ────────────────────────────────────────────────────────────
+
+export interface VenueAvailabilityOption {
+  unitId: string;
+  unitName: string;
+  startsAt: string;
+  endsAt: string;
+  /** Units still free in this slot (tables / courts / halls / seats). */
+  available: number;
+  /** Units in total. */
+  count: number;
+  /** People per unit. */
+  capacity: number;
+  minParty: number;
+  priceMinor: number;
+  priceBasis: VenuePriceBasis;
+}
+
+export type VenueClosedReason =
+  | 'not_configured'
+  | 'bookings_off'
+  | 'date_closed'
+  | 'closed_day'
+  | 'past'
+  | 'too_far'
+  | 'too_soon'
+  | 'fully_booked';
+
+/**
+ * GET /api/offers/venues/outlets/:outletId/availability?date&partySize and
+ * GET /api/partner/booking-setup/:outletId/availability?date.
+ */
+export interface VenueAvailability {
+  outletId: string;
+  date: string;
+  type: VenueBookingType;
+  /** Something can still be booked on `date`. */
+  open: boolean;
+  closedReason?: VenueClosedReason;
+  /** The date override's note, when there is one. */
+  note?: string;
+  /** Slots / sessions / the day, per unit (app: only units that fit the party). */
+  options: VenueAvailabilityOption[];
+}
+
+// ── Bookings ────────────────────────────────────────────────────────────────
+
+/**
+ * pending   — waiting for the partner (manual approval) and/or the advance
+ * confirmed — the partner accepted (or instant + nothing due)
+ * declined  — the partner said no
+ * cancelled — the guest or the partner cancelled
+ * expired   — nobody acted in time (unpaid advance, unanswered request)
+ * completed — the partner checked the group in
+ * no_show   — the partner marked that nobody came
+ */
+export type VenueBookingStatus =
+  | 'pending'
+  | 'confirmed'
+  | 'declined'
+  | 'cancelled'
+  | 'expired'
+  | 'completed'
+  | 'no_show';
+
+export type VenuePaymentStatus = 'not_required' | 'due' | 'submitted' | 'verified' | 'refund_due' | 'refunded';
+
+export interface VenueBookingPayment {
+  mode: VenuePaymentMode;
+  status: VenuePaymentStatus;
+  /** Estimated full price of the booking. */
+  totalMinor: number;
+  /** Paid in advance (upi_prepay); 0 otherwise. */
+  advanceMinor: number;
+  /** Left to pay at the venue (total − advance, never negative). */
+  balanceMinor: number;
+  /** UPI reference (UTR) the guest submitted. */
+  upiRef?: string;
+  submittedAt?: string;
+  verifiedAt?: string;
+  refundedAt?: string;
+}
+
+/** The coupon on the booking's event (same partner) — redeemed at the venue. */
+export interface VenueBookingOffer {
+  voucherId: string;
+  campaignId: string;
+  /** "₹200 OFF". */
+  label: string;
+}
+
+export type VenueBookingActor = 'guest' | 'partner' | 'system';
+
+/** Partner actions on a booking (POST /api/partner/bookings/:id/actions). */
+export type PartnerBookingAction =
+  | 'confirm'
+  | 'decline'
+  | 'verify_payment'
+  | 'check_in'
+  | 'no_show'
+  | 'cancel'
+  | 'mark_refunded';
+
+interface VenueBookingBase {
+  /** "vbk_…". */
+  id: string;
+  /** Human reference, e.g. "LG-7KQ4M2". */
+  ref: string;
+  status: VenueBookingStatus;
+  type: VenueBookingType;
+  outletId: string;
+  outletName: string;
+  unitId: string;
+  unitName: string;
+  /** Tables / courts / halls: units; seats: seats. */
+  quantity: number;
+  partySize: number;
+  /** IST day of the start. */
+  date: string;
+  startsAt: string;
+  endsAt: string;
+  approval: VenueApproval;
+  /** ≤ 300 characters from the guest. */
+  notes: string;
+  payment: VenueBookingPayment;
+  offer?: VenueBookingOffer;
+  /** Pending bookings lapse at this instant unless someone acts. */
+  holdExpiresAt?: string;
+  createdAt: string;
+  updatedAt: string;
+  confirmedAt?: string;
+  closedAt?: string;
+  closedBy?: VenueBookingActor;
+  /** Decline / cancellation reason. */
+  statusReason?: string;
+}
+
+/** The partner's view (GET /api/partner/bookings…). */
+export interface PartnerVenueBooking extends VenueBookingBase {
+  /** "Ananya R." — never the phone number unless shared. */
+  holderDisplayName: string;
+  /** Only when the guest chose to share it for this booking. */
+  holderPhone?: string;
+  /** What the signed-in login can do now. */
+  actions: PartnerBookingAction[];
+}
+
+/** POST /api/partner/bookings/:id/actions. */
+export interface PartnerBookingActionInput {
+  action: PartnerBookingAction;
+  /** Required for decline and cancel (≤ 200 characters). */
+  reason?: string;
+}
+
+// ── Payout (payment details) ────────────────────────────────────────────────
+
+export interface VenuePayoutBank {
+  accountHolder: string;
+  /** "••••1234" — the full number is never returned. */
+  accountNumberLast4: string;
+  ifsc: string;
+  bankName?: string;
+}
+
+/** GET/PUT /api/partner/payout (owner). */
+export interface VenuePayoutDetails {
+  /** UPI ID advances are paid to, e.g. "brewbros@okicici". */
+  upiId?: string;
+  /** Name shown in the guest's UPI app. */
+  payeeName: string;
+  bank?: VenuePayoutBank;
+  updatedAt?: string;
+  updatedBy?: string;
+}
+
+export interface VenuePayoutInput {
+  upiId?: string;
+  payeeName: string;
+  /** null removes the bank account. */
+  bank?: {
+    accountHolder: string;
+    /** Write-only; omit to keep the stored number. */
+    accountNumber?: string;
+    ifsc: string;
+    bankName?: string;
+  } | null;
+}
+
+// ── Queries ─────────────────────────────────────────────────────────────────
+
+export type VenueQueryTopic = 'booking' | 'availability' | 'pricing' | 'packages' | 'other';
+
+/** open — waiting for the partner; answered — the partner replied; closed. */
+export type VenueQueryStatus = 'open' | 'answered' | 'closed';
+
+export interface VenueQueryMessage {
+  id: string;
+  from: 'guest' | 'partner';
+  text: string;
+  at: string;
+}
+
+interface VenueQueryBase {
+  /** "vqy_…". */
+  id: string;
+  partnerId: string;
+  outletId?: string;
+  outletName?: string;
+  topic: VenueQueryTopic;
+  subject: string;
+  status: VenueQueryStatus;
+  /** IST "YYYY-MM-DD". */
+  preferredDate?: string;
+  partySize?: number;
+  messages: VenueQueryMessage[];
+  /** New messages from the other side. */
+  unread: boolean;
+  createdAt: string;
+  lastMessageAt: string;
+}
+
+/** The partner's view (GET /api/partner/queries…). */
+export interface PartnerVenueQuery extends VenueQueryBase {
+  holderDisplayName: string;
+}

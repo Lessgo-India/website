@@ -11,7 +11,7 @@
  * which proxy to backend-offers-service (contract: offers-backend-spec §4–5).
  *
  * TODO(backend): once the offers service is live, delete the dummy branch of
- * every function below, demoStore.ts and dummyData.ts.
+ * every function below, demoStore.ts, dummyData.ts and dummyVenues.ts.
  */
 import {
   channelIsLive,
@@ -45,10 +45,25 @@ import {
   rotateDeveloperCredentialIn,
 } from './developerCredentials';
 import { dummyDailySeries, dummyIntegrationTest } from './dummyData';
-import { getGeoDistrict, isPincodeInState, stateCodeOfDistrict } from './indiaGeo';
 import {
+  bookingsMovedOffGrid,
+  demoAvailability,
+  demoBookingActions,
+  demoCompleteness,
+  demoRegions,
+  demoSetupProblems,
+  seedVenueBookings,
+  seedVenueRecord,
+  type DemoVenueBooking,
+  type DemoVenueRecord,
+} from './dummyVenues';
+import { getGeoDistrict, isPincodeInState, stateCodeOfDistrict } from './indiaGeo';
+import { partnerMediaError, type PartnerMediaKind, type PartnerMediaUpload } from './partnerMedia';
+import {
+  can,
   computeDiscount,
   hasDraftErrors,
+  hasFeature,
   maskVoucherCode,
   newPasswordProblem,
   normaliseTargeting,
@@ -58,6 +73,8 @@ import {
   type CampaignDraft,
   type DraftErrors,
   type DraftStep,
+  type PartnerFeature,
+  type PartnerPermission,
 } from './rules';
 import type {
   BookingIntegration,
@@ -70,6 +87,9 @@ import type {
   IntegrationTestRun,
   OfferTargeting,
   PartnerAccount,
+  PartnerBookingActionInput,
+  PartnerBookingSetupOutlet,
+  PartnerBookingSetupView,
   PartnerCampaign,
   PartnerChannelTotals,
   PartnerLogin,
@@ -78,24 +98,62 @@ import type {
   PartnerRedemption,
   PartnerSession,
   PartnerUser,
+  PartnerVenueBooking,
+  PartnerVenueQuery,
   PartnerVoucherLookup,
   RedemptionChannel,
   RevealedCredential,
+  VenueAvailability,
+  VenueBookingSetup,
+  VenueBookingSetupInput,
+  VenueBookingStatus,
+  VenueDateOverrideInput,
+  VenuePayoutDetails,
+  VenuePayoutInput,
+  VenueProfile,
+  VenueProfileInput,
+  VenueProfileView,
+  VenueQueryStatus,
 } from './types';
+import {
+  addDays,
+  bookingSetupProblems,
+  BOOKING_SETUP_LIMITS,
+  isDayString,
+  istDay,
+  joinList,
+  payoutProblems,
+  PUBLISH_REQUIREMENT_NOUNS,
+  venueProfileProblems,
+} from './venueRules';
 
 export class PartnerApiError extends Error {
   readonly status: number;
   readonly code: string;
   /** Field/step errors for validation failures. */
   readonly details?: DraftErrors;
+  /** The error's `details` as sent, e.g. { refs } for 409 bookings_exist. */
+  readonly rawDetails?: unknown;
 
-  constructor(message: string, status: number, code: string, details?: DraftErrors) {
+  constructor(message: string, status: number, code: string, details?: DraftErrors, rawDetails?: unknown) {
     super(message);
     this.name = 'PartnerApiError';
     this.status = status;
     this.code = code;
     this.details = details;
+    this.rawDetails = rawDetails;
   }
+}
+
+/**
+ * The booking refs ("LG-7KQ4M2") of a 409 `bookings_exist`: saving would move
+ * those active upcoming bookings off the slot grid (saveVenueProfile,
+ * saveBookingSetup). Empty for any other error.
+ */
+export function conflictingBookingRefs(error: unknown): string[] {
+  if (!(error instanceof PartnerApiError) || error.code !== 'bookings_exist') return [];
+  const refs = (error.rawDetails as { refs?: unknown } | null | undefined)?.refs;
+  return Array.isArray(refs) ? refs.filter((ref): ref is string => typeof ref === 'string') : [];
 }
 
 const backendEnabled = () => !PARTNER_PORTAL_CONFIG.useDummyData;
@@ -119,7 +177,9 @@ function draftErrorsFrom(details: unknown): DraftErrors | undefined {
  * Real mode: same-origin BFF call (app/api/partner/* → gateway → offers
  * service); the session rides in the httpOnly cookie. Errors keep the
  * service's `message` and `code`, plus per-step `details` for 422
- * `validation`; a 401 tells PartnerSessionProvider to sign out.
+ * `validation` and the raw `details` (e.g. booking refs for 409
+ * `bookings_exist`); a 401 tells PartnerSessionProvider to sign out. A
+ * FormData body goes as multipart (uploads); anything else as JSON.
  */
 async function bff<T>(
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
@@ -127,6 +187,7 @@ async function bff<T>(
   body?: unknown,
   options: { idempotencyKey?: string } = {},
 ): Promise<T> {
+  const multipart = typeof FormData !== 'undefined' && body instanceof FormData;
   let response: Response;
   try {
     response = await fetch(`/api/partner${path}`, {
@@ -135,10 +196,10 @@ async function bff<T>(
       cache: 'no-store',
       headers: {
         Accept: 'application/json',
-        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(body === undefined || multipart ? {} : { 'Content-Type': 'application/json' }),
         ...(options.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : {}),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : multipart ? (body as FormData) : JSON.stringify(body),
     });
   } catch {
     throw new PartnerApiError('Network error. Check your connection and try again.', 0, 'network_error');
@@ -158,6 +219,7 @@ async function bff<T>(
       response.status,
       typeof payload?.code === 'string' ? payload.code : 'error',
       response.status === 422 && payload?.code === 'validation' ? draftErrorsFrom(payload.details) : undefined,
+      payload?.details,
     );
   }
   return (payload ?? {}) as T;
@@ -1421,4 +1483,807 @@ export async function rotateDeveloperCredential(
   });
   persist(state);
   return result.revealed;
+}
+
+// ── Partner page, venue bookings & queries ──────────────────────────────────
+// Every partner has a public Partner page (venue_page) and answers questions
+// groups send from the app (queries); in-store partners can also take
+// Lessgo-hosted bookings at their outlets (bookings). The offers service
+// guards each route with the permission and feature named in its contract.
+
+/** DUMMY: the offers service's 403 / 404 messages (partner-access.decorators.ts). */
+const PERMISSION_DENIED: Partial<Record<PartnerPermission, string>> = {
+  venue: 'Only owners and managers can see the Partner page.',
+  'venue.write': 'Only owners and managers can edit the Partner page.',
+  bookings: 'This login can’t see bookings.',
+  'bookings.setup': 'Only owners and managers can change the booking setup.',
+  payouts: 'Only the account owner can see or change payment details.',
+  queries: 'Only owners and managers can answer queries.',
+};
+
+const FEATURE_MISSING: Partial<Record<PartnerFeature, string>> = {
+  venue_page: 'Partner pages aren’t available for this account.',
+  bookings: 'Venue bookings are only for partners with outlets (in store).',
+  queries: 'Queries aren’t available for this account.',
+};
+
+/** DUMMY: the guards on every venue route. */
+function demoGuard(session: PartnerSession, account: PartnerAccount, permission: PartnerPermission, feature: PartnerFeature): void {
+  if (!hasFeature(account.channels, feature)) {
+    throw new PartnerApiError(FEATURE_MISSING[feature] ?? 'Not found.', 404, 'not_found');
+  }
+  if (!can(session.user.role, permission)) {
+    throw new PartnerApiError(PERMISSION_DENIED[permission] ?? 'This login can’t do that.', 403, 'forbidden');
+  }
+}
+
+/**
+ * DUMMY: the partner's page, setups, bookings and queries — seeded on first
+ * use; bookings are re-made each IST day (dummyVenues.ts). The page's logo is
+ * always the account's brand logo.
+ */
+function venueRecord(state: DemoState, account: PartnerAccount, now = Date.now()): DemoVenueRecord {
+  const outlets = state.outlets.filter((outlet) => outlet.partnerId === account.id);
+  const venues = (state.venues ??= {});
+  let record = venues[account.id];
+  if (!record) {
+    record = seedVenueRecord(account, outlets, now);
+    venues[account.id] = record;
+    persist(state);
+  } else if (record.bookingsDay !== istDay(now)) {
+    record.bookings = seedVenueBookings(account.id, record.setups, outlets, now);
+    record.bookingsDay = istDay(now);
+    persist(state);
+  }
+  if (account.logoUrl) record.profile.logoUrl = account.logoUrl;
+  else delete record.profile.logoUrl;
+  return record;
+}
+
+/** DUMMY: the offers service's answer when a change would strand bookings. */
+function bookingsExistError(moved: readonly DemoVenueBooking[]): PartnerApiError {
+  const many = moved.length > 1;
+  return new PartnerApiError(
+    `This change would move ${moved.length} upcoming booking${many ? 's' : ''} off your slots. Undo it, or cancel ${many ? 'those bookings' : 'that booking'} first.`,
+    409,
+    'bookings_exist',
+    undefined,
+    { refs: moved.map((booking) => booking.ref) },
+  );
+}
+
+function ownOutlets(state: DemoState, partnerId: string): PartnerOutlet[] {
+  return state.outlets.filter((outlet) => outlet.partnerId === partnerId);
+}
+
+function venueProfileView(state: DemoState, account: PartnerAccount, record: DemoVenueRecord): VenueProfileView {
+  const outlets = ownOutlets(state, account.id);
+  return structuredClone({
+    profile: record.profile,
+    regions: demoRegions(outlets, record.profile.extraDistrictIds),
+    completeness: demoCompleteness(record.profile, account, outlets.filter((outlet) => outlet.status === 'active').length),
+  });
+}
+
+/**
+ * The partner's public page as the portal edits it, the districts its outlets
+ * cover ("Regions") and what's still needed before it can be published.
+ *
+ * BACKEND: GET /api/partner/venue-profile → VenueProfileView
+ *   (permission venue, feature venue_page).
+ */
+export async function getVenueProfile(session: PartnerSession): Promise<VenueProfileView> {
+  if (backendEnabled()) return bff<VenueProfileView>('GET', '/venue-profile');
+
+  await pause(250);
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'venue', 'venue_page');
+  return venueProfileView(state, account, venueRecord(state, account));
+}
+
+/**
+ * Save the Partner page (everything except publication). Images and
+ * brochures are uploaded first (uploadPartnerMedia); `logoUrl` is the brand
+ * logo shown everywhere. A published page changes in the app at once.
+ *
+ * BACKEND: PUT /api/partner/venue-profile { VenueProfileInput }
+ *   → VenueProfileView | 422 validation (a readable message)
+ *   | 409 bookings_exist, details { refs } — new working hours would move
+ *     active upcoming bookings off an outlet's slots (conflictingBookingRefs).
+ */
+export async function saveVenueProfile(session: PartnerSession, input: VenueProfileInput): Promise<VenueProfileView> {
+  if (backendEnabled()) return bff<VenueProfileView>('PUT', '/venue-profile', input);
+
+  await pause(450);
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'venue.write', 'venue_page');
+  const problems = venueProfileProblems(input);
+  if (problems.length > 0) throw new PartnerApiError(problems[0], 422, 'validation');
+
+  const record = venueRecord(state, account);
+  const now = new Date().toISOString();
+  const previous = new Map(record.profile.brochures.map((brochure) => [brochure.id, brochure]));
+  const profile: VenueProfile = {
+    partnerId: account.id,
+    published: record.profile.published,
+    ...(record.profile.publishedAt ? { publishedAt: record.profile.publishedAt } : {}),
+    ...(input.venueType ? { venueType: input.venueType } : {}),
+    tagline: input.tagline.trim(),
+    about: input.about.trim(),
+    ...(input.coverUrl ? { coverUrl: input.coverUrl } : {}),
+    ...(input.logoUrl ? { logoUrl: input.logoUrl } : {}),
+    galleryUrls: [...input.galleryUrls],
+    brochures: input.brochures.map((brochure) => {
+      const kept = brochure.id ? previous.get(brochure.id) : undefined;
+      return {
+        id: kept?.id ?? randomId('bro'),
+        title: brochure.title.trim(),
+        url: brochure.url,
+        kind: brochure.kind,
+        uploadedAt: kept && kept.url === brochure.url ? kept.uploadedAt : now,
+      };
+    }),
+    workingHours: structuredClone(input.workingHours),
+    hoursNote: input.hoursNote.trim(),
+    contacts: { ...input.contacts },
+    amenities: [...new Set(input.amenities)],
+    ...(input.priceLevel ? { priceLevel: input.priceLevel } : {}),
+    ...(input.costForTwoMinor ? { costForTwoMinor: input.costForTwoMinor } : {}),
+    extraDistrictIds: [...input.extraDistrictIds],
+    updatedAt: now,
+    updatedBy: session.user.userId,
+  };
+  const moved = Object.values(record.setups).flatMap((setup) =>
+    bookingsMovedOffGrid(
+      record.bookings,
+      setup.outletId,
+      { setup, hours: record.profile.workingHours },
+      { setup, hours: profile.workingHours },
+      Date.parse(now),
+    ),
+  );
+  if (moved.length > 0) throw bookingsExistError(moved);
+  if (profile.published) {
+    const active = ownOutlets(state, account.id).filter((outlet) => outlet.status === 'active').length;
+    const { missing } = demoCompleteness(profile, account, active);
+    if (missing.length > 0) {
+      throw new PartnerApiError(
+        `A published page needs ${joinList(missing.map((requirement) => PUBLISH_REQUIREMENT_NOUNS[requirement]))}. Unpublish the page first to remove ${missing.length > 1 ? 'them' : 'it'}.`,
+        422,
+        'validation',
+      );
+    }
+  }
+  record.profile = profile;
+  if (input.logoUrl) account.logoUrl = input.logoUrl;
+  else delete account.logoUrl;
+  persist(state);
+  return venueProfileView(state, account, record);
+}
+
+/**
+ * Publish or unpublish the Partner page. Publishing needs everything in
+ * `completeness.missing` done; an unpublished page (and its bookings) is
+ * hidden in the app.
+ *
+ * BACKEND: POST /api/partner/venue-profile/publish { published }
+ *   → VenueProfileView | 422 validation, details { missing: VenuePublishRequirement[] }.
+ */
+export async function setVenuePublished(session: PartnerSession, published: boolean): Promise<VenueProfileView> {
+  if (backendEnabled()) return bff<VenueProfileView>('POST', '/venue-profile/publish', { published });
+
+  await pause(350);
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'venue.write', 'venue_page');
+  const record = venueRecord(state, account);
+  const view = venueProfileView(state, account, record);
+  if (published && !view.completeness.ready) {
+    const missing = view.completeness.missing.map((requirement) => PUBLISH_REQUIREMENT_NOUNS[requirement]);
+    throw new PartnerApiError(`Before publishing, add ${joinList(missing)}.`, 422, 'validation');
+  }
+  if (published && !record.profile.published) record.profile.publishedAt = new Date().toISOString();
+  if (!published) delete record.profile.publishedAt;
+  record.profile.published = published;
+  persist(state);
+  return venueProfileView(state, account, record);
+}
+
+function setupOutletView(record: DemoVenueRecord, outlet: PartnerOutlet): PartnerBookingSetupOutlet {
+  const setup = record.setups[outlet.id] ?? null;
+  const today = istDay();
+  return structuredClone({
+    outlet,
+    setup: setup
+      ? {
+          ...setup,
+          dateOverrides: setup.dateOverrides
+            .filter((override) => override.date >= today)
+            .sort((a, b) => a.date.localeCompare(b.date)),
+        }
+      : null,
+    problems: demoSetupProblems(outlet, setup, record.profile, record.payout),
+  });
+}
+
+/** DUMMY: the guarded record and one of the partner's outlets. */
+function setupContext(session: PartnerSession, outletId: string) {
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'bookings.setup', 'bookings');
+  const outlet = ownOutlets(state, account.id).find((candidate) => candidate.id === outletId);
+  if (!outlet) throw new PartnerApiError('Outlet not found.', 404, 'not_found');
+  return { state, account, outlet, record: venueRecord(state, account) };
+}
+
+function requireSetup(record: DemoVenueRecord, outletId: string): VenueBookingSetup {
+  const setup = record.setups[outletId];
+  if (!setup) throw new PartnerApiError('Set up bookings for this outlet first.', 409, 'not_configured');
+  return setup;
+}
+
+/**
+ * Every outlet's booking setup and what stops guests booking it, the Partner
+ * page's working hours (slot and table grids use them) and, for owners, the
+ * payment details advances are paid to.
+ *
+ * BACKEND: GET /api/partner/booking-setup → PartnerBookingSetupView
+ *   (permission bookings.setup, feature bookings).
+ */
+export async function getBookingSetup(session: PartnerSession): Promise<PartnerBookingSetupView> {
+  if (backendEnabled()) return bff<PartnerBookingSetupView>('GET', '/booking-setup');
+
+  await pause(300);
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'bookings.setup', 'bookings');
+  const record = venueRecord(state, account);
+  return {
+    outlets: ownOutlets(state, account.id).map((outlet) => setupOutletView(record, outlet)),
+    workingHours: structuredClone(record.profile.workingHours),
+    payout: session.user.role === 'owner' && record.payout ? structuredClone(record.payout) : null,
+  };
+}
+
+/**
+ * Set up (or change) what guests can book at an outlet: ONE booking type,
+ * its units, schedule, rules and payment. Existing units keep their `id`
+ * (renaming one is fine); new units omit it.
+ *
+ * BACKEND: PUT /api/partner/booking-setup/:outletId { VenueBookingSetupInput }
+ *   → PartnerBookingSetupOutlet | 422 validation
+ *   | 409 bookings_exist, details { refs } — the change (type, slot length,
+ *     sessions, removed units) would move active upcoming bookings off the
+ *     grid (conflictingBookingRefs).
+ */
+export async function saveBookingSetup(
+  session: PartnerSession,
+  outletId: string,
+  input: VenueBookingSetupInput,
+): Promise<PartnerBookingSetupOutlet> {
+  if (backendEnabled()) {
+    return bff<PartnerBookingSetupOutlet>('PUT', `/booking-setup/${encodeURIComponent(outletId)}`, input);
+  }
+
+  await pause(450);
+  const { state, outlet, record } = setupContext(session, outletId);
+  const problems = bookingSetupProblems(input);
+  if (problems.length > 0) throw new PartnerApiError(problems[0], 422, 'validation');
+  const existing = record.setups[outletId];
+  const knownUnits = new Set(existing?.units.map((unit) => unit.id) ?? []);
+  const seat = input.type === 'seat';
+  const single = input.type === 'table' || input.type === 'day';
+  const next: VenueBookingSetup = {
+    outletId,
+    enabled: input.enabled,
+    type: input.type,
+    units: input.units.map((unit) => ({
+      id: unit.id && knownUnits.has(unit.id) ? unit.id : randomId('unt'),
+      name: unit.name.trim(),
+      count: unit.count,
+      capacity: seat ? 1 : unit.capacity,
+      minParty: seat ? 1 : unit.minParty,
+      priceMinor: unit.priceMinor,
+      priceBasis: seat ? 'per_unit' : unit.priceBasis,
+    })),
+    slotMinutes: input.type === 'day' ? 1440 : input.slotMinutes,
+    sessions: seat ? structuredClone(input.sessions) : [],
+    dayCheckIn: input.type === 'day' ? input.dayCheckIn : '',
+    dayCheckOut: input.type === 'day' ? input.dayCheckOut : '',
+    rules: {
+      ...input.rules,
+      maxUnitsPerBooking: single ? 1 : input.rules.maxUnitsPerBooking,
+      cancellationNote: input.rules.cancellationNote.trim(),
+      houseRules: input.rules.houseRules.map((rule) => rule.trim()).filter(Boolean),
+      bookingNote: input.rules.bookingNote.trim(),
+    },
+    payment: input.payment.mode === 'upi_prepay' ? { ...input.payment } : { mode: input.payment.mode },
+    dateOverrides: existing?.dateOverrides ?? [],
+    updatedAt: new Date().toISOString(),
+  };
+  if (existing) {
+    const hours = record.profile.workingHours;
+    const moved = bookingsMovedOffGrid(record.bookings, outletId, { setup: existing, hours }, { setup: next, hours }, Date.now());
+    if (moved.length > 0) throw bookingsExistError(moved);
+  }
+  record.setups[outletId] = next;
+  persist(state);
+  return setupOutletView(record, outlet);
+}
+
+/**
+ * The master switch: guests can book the outlet only while it's on.
+ *
+ * BACKEND: PATCH /api/partner/booking-setup/:outletId { enabled }
+ *   → PartnerBookingSetupOutlet | 409 not_configured before the first save.
+ */
+export async function setOutletBookingsEnabled(
+  session: PartnerSession,
+  outletId: string,
+  enabled: boolean,
+): Promise<PartnerBookingSetupOutlet> {
+  if (backendEnabled()) {
+    return bff<PartnerBookingSetupOutlet>('PATCH', `/booking-setup/${encodeURIComponent(outletId)}`, { enabled });
+  }
+
+  await pause(300);
+  const { state, outlet, record } = setupContext(session, outletId);
+  const setup = requireSetup(record, outletId);
+  setup.enabled = enabled;
+  setup.updatedAt = new Date().toISOString();
+  persist(state);
+  return setupOutletView(record, outlet);
+}
+
+/**
+ * Switch bookings off on one date (a private event, a holiday). Bookings
+ * already made that day stay; cancel them from the booking if needed.
+ *
+ * BACKEND: PUT /api/partner/booking-setup/:outletId/dates { date, closed, note? }
+ *   → PartnerBookingSetupOutlet | 422 validation (past or > 365 days ahead).
+ */
+export async function setBookingDateOverride(
+  session: PartnerSession,
+  outletId: string,
+  input: VenueDateOverrideInput,
+): Promise<PartnerBookingSetupOutlet> {
+  if (backendEnabled()) {
+    return bff<PartnerBookingSetupOutlet>('PUT', `/booking-setup/${encodeURIComponent(outletId)}/dates`, input);
+  }
+
+  await pause(300);
+  const { state, outlet, record } = setupContext(session, outletId);
+  const setup = requireSetup(record, outletId);
+  const today = istDay();
+  if (!isDayString(input.date) || input.date < today || input.date > addDays(today, 365)) {
+    throw new PartnerApiError('Pick a date from today up to a year ahead.', 422, 'validation');
+  }
+  const note = input.note?.trim() ?? '';
+  if (note.length > BOOKING_SETUP_LIMITS.overrideNote) {
+    throw new PartnerApiError('Keep the note to 120 characters.', 422, 'validation');
+  }
+  setup.dateOverrides = [
+    ...setup.dateOverrides.filter((override) => override.date !== input.date && override.date >= today),
+    { date: input.date, closed: input.closed, note },
+  ].sort((a, b) => a.date.localeCompare(b.date));
+  setup.updatedAt = new Date().toISOString();
+  persist(state);
+  return setupOutletView(record, outlet);
+}
+
+/** BACKEND: DELETE /api/partner/booking-setup/:outletId/dates/:date → PartnerBookingSetupOutlet (bookings back on). */
+export async function removeBookingDateOverride(
+  session: PartnerSession,
+  outletId: string,
+  date: string,
+): Promise<PartnerBookingSetupOutlet> {
+  if (backendEnabled()) {
+    return bff<PartnerBookingSetupOutlet>(
+      'DELETE',
+      `/booking-setup/${encodeURIComponent(outletId)}/dates/${encodeURIComponent(date)}`,
+    );
+  }
+
+  await pause(300);
+  const { state, outlet, record } = setupContext(session, outletId);
+  const setup = requireSetup(record, outletId);
+  setup.dateOverrides = setup.dateOverrides.filter((override) => override.date !== date);
+  setup.updatedAt = new Date().toISOString();
+  persist(state);
+  return setupOutletView(record, outlet);
+}
+
+/**
+ * What guests would see when booking the outlet on `date` — a preview of the
+ * app (every unit, before party-size filtering).
+ *
+ * BACKEND: GET /api/partner/booking-setup/:outletId/availability?date=YYYY-MM-DD → VenueAvailability
+ */
+export async function getBookingAvailability(
+  session: PartnerSession,
+  outletId: string,
+  date: string,
+): Promise<VenueAvailability> {
+  if (backendEnabled()) {
+    return bff<VenueAvailability>(
+      'GET',
+      `/booking-setup/${encodeURIComponent(outletId)}/availability?date=${encodeURIComponent(date)}`,
+    );
+  }
+
+  await pause(250);
+  if (!isDayString(date)) throw new PartnerApiError('Pick a date.', 400, 'invalid_input');
+  const { record } = setupContext(session, outletId);
+  return demoAvailability({
+    outletId,
+    date,
+    setup: record.setups[outletId] ?? null,
+    hours: record.profile.workingHours,
+    bookings: record.bookings,
+    now: Date.now(),
+  });
+}
+
+/**
+ * Where UPI advances are paid (and, later, payouts): owner only. The bank
+ * account number is write-only — only its last 4 digits come back.
+ *
+ * BACKEND: GET /api/partner/payout → { payout: VenuePayoutDetails | null }
+ */
+export async function getVenuePayout(session: PartnerSession): Promise<VenuePayoutDetails | null> {
+  if (backendEnabled()) return (await bff<{ payout: VenuePayoutDetails | null }>('GET', '/payout')).payout ?? null;
+
+  await pause(250);
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'payouts', 'bookings');
+  return structuredClone(venueRecord(state, account).payout);
+}
+
+/**
+ * BACKEND: PUT /api/partner/payout { VenuePayoutInput } → { payout } | 422 validation.
+ *   Omit `bank.accountNumber` to keep the stored one; `bank: null` removes the account.
+ */
+export async function saveVenuePayout(session: PartnerSession, input: VenuePayoutInput): Promise<VenuePayoutDetails> {
+  if (backendEnabled()) {
+    const { payout } = await bff<{ payout: VenuePayoutDetails | null }>('PUT', '/payout', input);
+    if (!payout) throw new PartnerApiError('Saving returned an unexpected response. Try again.', 502, 'bad_response');
+    return payout;
+  }
+
+  await pause(450);
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'payouts', 'bookings');
+  const record = venueRecord(state, account);
+  const storedBank = record.payout?.bank;
+  const problems = payoutProblems(input, { accountOnFile: !!storedBank });
+  if (problems.length > 0) throw new PartnerApiError(problems[0], 422, 'validation');
+  const bank =
+    input.bank === null
+      ? undefined
+      : input.bank
+        ? {
+            accountHolder: input.bank.accountHolder.trim(),
+            accountNumberLast4: input.bank.accountNumber?.trim().slice(-4) ?? storedBank?.accountNumberLast4 ?? '',
+            ifsc: input.bank.ifsc.trim().toUpperCase(),
+            ...(input.bank.bankName?.trim() ? { bankName: input.bank.bankName.trim() } : {}),
+          }
+        : storedBank;
+  record.payout = {
+    ...(input.upiId?.trim() ? { upiId: input.upiId.trim() } : {}),
+    payeeName: input.payeeName.trim(),
+    ...(bank ? { bank } : {}),
+    updatedAt: new Date().toISOString(),
+    updatedBy: session.user.userId,
+  };
+  persist(state);
+  return structuredClone(record.payout);
+}
+
+export interface VenueBookingFilters {
+  /** Ignored for cashiers: they only ever see their own outlet. */
+  outletId?: string;
+  statuses?: VenueBookingStatus[];
+  /** IST days, inclusive; the server defaults to today … +30 days. */
+  from?: string;
+  to?: string;
+}
+
+function withActions(booking: DemoVenueBooking): PartnerVenueBooking {
+  return { ...structuredClone(booking), actions: demoBookingActions(booking) };
+}
+
+/**
+ * Lessgo-hosted bookings at the partner's outlets, earliest first.
+ *
+ * BACKEND: GET /api/partner/bookings?outletId=&status=a,b&from=YYYY-MM-DD&to=YYYY-MM-DD
+ *   → { bookings: PartnerVenueBooking[] } (permission bookings; cashiers only
+ *   get their outlet). Each booking lists the `actions` this login can take.
+ */
+export async function listVenueBookings(
+  session: PartnerSession,
+  filters: VenueBookingFilters = {},
+): Promise<PartnerVenueBooking[]> {
+  if (backendEnabled()) {
+    const query = new URLSearchParams();
+    if (filters.outletId) query.set('outletId', filters.outletId);
+    if (filters.statuses?.length) query.set('status', filters.statuses.join(','));
+    if (filters.from) query.set('from', filters.from);
+    if (filters.to) query.set('to', filters.to);
+    const search = query.toString();
+    return (await bff<{ bookings: PartnerVenueBooking[] }>('GET', `/bookings${search ? `?${search}` : ''}`)).bookings;
+  }
+
+  await pause(300);
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'bookings', 'bookings');
+  const today = istDay();
+  const from = filters.from ?? today;
+  const to = filters.to ?? addDays(today, 30);
+  const outletId = session.user.role === 'cashier' ? session.user.outletId : filters.outletId;
+  return venueRecord(state, account)
+    .bookings.filter(
+      (booking) =>
+        booking.date >= from &&
+        booking.date <= to &&
+        (!outletId || booking.outletId === outletId) &&
+        (!filters.statuses?.length || filters.statuses.includes(booking.status)),
+    )
+    .sort((a, b) => a.startsAt.localeCompare(b.startsAt))
+    .map(withActions);
+}
+
+function demoBooking(session: PartnerSession, bookingId: string) {
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'bookings', 'bookings');
+  const booking = venueRecord(state, account).bookings.find(
+    (candidate) =>
+      candidate.id === bookingId && (session.user.role !== 'cashier' || candidate.outletId === session.user.outletId),
+  );
+  if (!booking) throw new PartnerApiError('Booking not found.', 404, 'not_found');
+  return { state, booking };
+}
+
+/** BACKEND: GET /api/partner/bookings/:bookingId → PartnerVenueBooking */
+export async function getVenueBooking(session: PartnerSession, bookingId: string): Promise<PartnerVenueBooking> {
+  if (backendEnabled()) return bff<PartnerVenueBooking>('GET', `/bookings/${encodeURIComponent(bookingId)}`);
+
+  await pause(200);
+  return withActions(demoBooking(session, bookingId).booking);
+}
+
+/**
+ * Act on a booking — one of `booking.actions`. decline and cancel need a
+ * reason (the guest sees it); verify_payment says the guest's UPI advance
+ * reached the partner's account.
+ *
+ * BACKEND: POST /api/partner/bookings/:bookingId/actions { action, reason? }
+ *   → PartnerVenueBooking | 409 invalid_state (no longer allowed) | 422 validation.
+ */
+export async function actOnVenueBooking(
+  session: PartnerSession,
+  bookingId: string,
+  input: PartnerBookingActionInput,
+): Promise<PartnerVenueBooking> {
+  if (backendEnabled()) {
+    return bff<PartnerVenueBooking>('POST', `/bookings/${encodeURIComponent(bookingId)}/actions`, input);
+  }
+
+  await pause(400);
+  const { state, booking } = demoBooking(session, bookingId);
+  if (!demoBookingActions(booking).includes(input.action)) {
+    throw new PartnerApiError('This booking has changed — refresh and try again.', 409, 'invalid_state');
+  }
+  const reason = input.reason?.trim() ?? '';
+  const needsReason = input.action === 'decline' || input.action === 'cancel';
+  if (needsReason && (!reason || reason.length > BOOKING_SETUP_LIMITS.reason)) {
+    throw new PartnerApiError('Tell the guest why, in up to 200 characters.', 422, 'validation');
+  }
+  const now = new Date().toISOString();
+  const { payment } = booking;
+  const close = (status: VenueBookingStatus) => {
+    booking.status = status;
+    booking.closedAt = now;
+    booking.closedBy = 'partner';
+    delete booking.holdExpiresAt;
+  };
+  switch (input.action) {
+    case 'confirm':
+      booking.status = 'confirmed';
+      booking.confirmedAt = now;
+      delete booking.holdExpiresAt;
+      break;
+    case 'decline':
+    case 'cancel':
+      close(input.action === 'decline' ? 'declined' : 'cancelled');
+      booking.statusReason = reason;
+      // Money the guest sent comes back; nothing is due any more.
+      if (payment.status === 'submitted' || payment.status === 'verified') payment.status = 'refund_due';
+      else if (payment.status === 'due') payment.status = 'not_required';
+      break;
+    case 'verify_payment':
+      payment.status = 'verified';
+      payment.verifiedAt = now;
+      // Instant bookings only waited for the advance.
+      if (booking.status === 'pending' && booking.approval === 'instant') {
+        booking.status = 'confirmed';
+        booking.confirmedAt = now;
+        delete booking.holdExpiresAt;
+      }
+      break;
+    case 'check_in':
+      close('completed');
+      break;
+    case 'no_show':
+      close('no_show');
+      break;
+    case 'mark_refunded':
+      payment.status = 'refunded';
+      payment.refundedAt = now;
+      break;
+  }
+  booking.updatedAt = now;
+  persist(state);
+  return withActions(booking);
+}
+
+function queriesOf(session: PartnerSession) {
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'queries', 'queries');
+  return { state, queries: venueRecord(state, account).queries };
+}
+
+function demoQuery(session: PartnerSession, queryId: string) {
+  const { state, queries } = queriesOf(session);
+  const query = queries.find((candidate) => candidate.id === queryId);
+  if (!query) throw new PartnerApiError('Query not found.', 404, 'not_found');
+  return { state, query };
+}
+
+/**
+ * Questions groups sent from the app, newest message first.
+ *
+ * BACKEND: GET /api/partner/queries?status=open,answered → { queries: PartnerVenueQuery[] }
+ *   (no status = all).
+ */
+export async function listVenueQueries(
+  session: PartnerSession,
+  statuses: readonly VenueQueryStatus[] = [],
+): Promise<PartnerVenueQuery[]> {
+  if (backendEnabled()) {
+    const search = statuses.length ? `?status=${statuses.join(',')}` : '';
+    return (await bff<{ queries: PartnerVenueQuery[] }>('GET', `/queries${search}`)).queries;
+  }
+
+  await pause(250);
+  return structuredClone(
+    queriesOf(session)
+      .queries.filter((query) => statuses.length === 0 || statuses.includes(query.status))
+      .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt)),
+  );
+}
+
+/** BACKEND: GET /api/partner/queries/:queryId → PartnerVenueQuery (and marks it read). */
+export async function getVenueQuery(session: PartnerSession, queryId: string): Promise<PartnerVenueQuery> {
+  if (backendEnabled()) return bff<PartnerVenueQuery>('GET', `/queries/${encodeURIComponent(queryId)}`);
+
+  await pause(200);
+  const { state, query } = demoQuery(session, queryId);
+  if (query.unread) {
+    query.unread = false;
+    persist(state);
+  }
+  return structuredClone(query);
+}
+
+/**
+ * Reply to a query; the guest gets a notification in the app.
+ *
+ * BACKEND: POST /api/partner/queries/:queryId/messages { text }
+ *   → PartnerVenueQuery (status "answered") | 409 when closed | 422 validation.
+ */
+export async function replyToVenueQuery(session: PartnerSession, queryId: string, text: string): Promise<PartnerVenueQuery> {
+  if (backendEnabled()) {
+    return bff<PartnerVenueQuery>('POST', `/queries/${encodeURIComponent(queryId)}/messages`, { text });
+  }
+
+  await pause(350);
+  const { state, query } = demoQuery(session, queryId);
+  const message = text.trim();
+  if (!message || message.length > 1000) throw new PartnerApiError('Write a reply of up to 1,000 characters.', 422, 'validation');
+  if (query.status === 'closed') throw new PartnerApiError('Reopen the query to reply.', 409, 'invalid_state');
+  const at = new Date().toISOString();
+  query.messages.push({ id: randomId('vqm'), from: 'partner', text: message, at });
+  query.status = 'answered';
+  query.lastMessageAt = at;
+  query.unread = false;
+  persist(state);
+  return structuredClone(query);
+}
+
+/**
+ * Close a query (nothing left to answer) or reopen it.
+ *
+ * BACKEND: PATCH /api/partner/queries/:queryId { status: "open" | "closed" } → PartnerVenueQuery
+ */
+export async function setVenueQueryStatus(
+  session: PartnerSession,
+  queryId: string,
+  status: 'open' | 'closed',
+): Promise<PartnerVenueQuery> {
+  if (backendEnabled()) return bff<PartnerVenueQuery>('PATCH', `/queries/${encodeURIComponent(queryId)}`, { status });
+
+  await pause(250);
+  const { state, query } = demoQuery(session, queryId);
+  // Reopened threads are "answered" again when the partner had the last word.
+  query.status = status === 'closed' ? 'closed' : query.messages.at(-1)?.from === 'partner' ? 'answered' : 'open';
+  persist(state);
+  return structuredClone(query);
+}
+
+const DEMO_IMAGE_EDGE: Record<PartnerMediaKind, number> = { logo: 320, cover: 1280, gallery: 960, brochure: 1600 };
+
+/**
+ * DUMMY: a downscaled JPEG data URL for images, so they survive reloads in
+ * the demo store; an object URL (this tab only) for PDFs.
+ */
+async function demoMediaUrl(file: File, kind: PartnerMediaKind): Promise<string> {
+  if (file.type.startsWith('image/')) {
+    try {
+      const bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, DEMO_IMAGE_EDGE[kind] / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const context = canvas.getContext('2d');
+      if (context) {
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      }
+      bitmap.close();
+      if (context) return canvas.toDataURL('image/jpeg', 0.8);
+    } catch {
+      // Not decodable here: fall back to an object URL.
+    }
+  }
+  return URL.createObjectURL(file);
+}
+
+/**
+ * Upload a Partner page image (logo, cover, gallery) or brochure; the URL it
+ * returns goes into the page, which is then saved with saveVenueProfile.
+ *
+ * DUMMY: nothing leaves the browser (demoMediaUrl), so editing works offline.
+ * BACKEND: POST /api/partner/media (multipart `kind` + `file`; the BFF
+ *   checks type and size and forwards to the gateway's POST /partner-media)
+ *   → { url, kind, fileName, contentType, size } | 400 invalid_input.
+ */
+export async function uploadPartnerMedia(
+  session: PartnerSession,
+  file: File,
+  kind: PartnerMediaKind,
+): Promise<PartnerMediaUpload> {
+  const problem = partnerMediaError(file, kind);
+  if (problem) throw new PartnerApiError(problem, 400, 'invalid_input');
+  if (backendEnabled()) {
+    const form = new FormData();
+    form.append('kind', kind);
+    form.append('file', file);
+    const uploaded = await bff<Partial<PartnerMediaUpload>>('POST', '/media', form);
+    if (typeof uploaded.url !== 'string' || !uploaded.url) {
+      throw new PartnerApiError('The upload service returned an unexpected response. Try again.', 502, 'bad_response');
+    }
+    return uploaded as PartnerMediaUpload;
+  }
+
+  await pause(300);
+  demoGuard(session, partnerById(session.partner.id), 'venue.write', 'venue_page');
+  return { url: await demoMediaUrl(file, kind), kind, fileName: file.name, contentType: file.type, size: file.size };
 }
