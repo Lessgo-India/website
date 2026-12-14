@@ -1,7 +1,7 @@
 {
   "name": "lessgo-website",
   "private": true,
-  "version": "8.14.9",
+  "version": "8.15.9",
   "type": "module",
   "engines": {
     "node": ">=20.19.0"
