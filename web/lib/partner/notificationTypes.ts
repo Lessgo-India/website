@@ -3,10 +3,11 @@
  * src/common/types.notifications.ts, re-exported from types.ts. JSON is
  * camelCase like the rest of /api/partner; keep the names and fields in sync.
  *
- * New bookings, payments reported, guest cancellations and guest questions
- * land in the inbox of each login on the partner's alert list (default: the
- * owners; counter staff only get their own outlet's), and are pushed (Web
- * Push / PWA) to the devices those logins turned notifications on for.
+ * New bookings, payments (reported, or paid online), failed online refunds,
+ * guest cancellations and guest questions land in the inbox of each login on
+ * the partner's alert list (default: the owners; counter staff only get their
+ * own outlet's), and are pushed (Web Push / PWA) to the devices those logins
+ * turned notifications on for.
  */
 
 /**
@@ -15,6 +16,8 @@
  * booking_advance_due     — a booking waits for the guest's advance
  * booking_auto_declined   — declined automatically; you can still accept it
  * booking_payment_reported — the guest reported paying the advance: check it
+ * booking_paid            — the guest paid the advance online
+ * booking_refund_failed   — an online advance couldn't be refunded: refund it by hand
  * booking_cancelled       — the guest cancelled (or withdrew a request)
  * query_new               — a guest asked a question
  * query_reply             — a guest replied in a question thread
@@ -25,6 +28,8 @@ export type PartnerNotificationKind =
   | 'booking_advance_due'
   | 'booking_auto_declined'
   | 'booking_payment_reported'
+  | 'booking_paid'
+  | 'booking_refund_failed'
   | 'booking_cancelled'
   | 'query_new'
   | 'query_reply';

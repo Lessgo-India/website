@@ -261,20 +261,23 @@ export interface VenueBookingRules {
 }
 
 /**
- * free         — nothing to pay for the booking itself
- * pay_at_venue — the price is paid at the venue
- * upi_prepay   — an advance is paid to the partner's UPI ID before the visit;
- *                the guest submits the UPI reference and the partner verifies
- *                it (a payment gateway replaces this later)
+ * free          — nothing to pay for the booking itself
+ * pay_at_venue  — the price is paid at the venue
+ * upi_prepay    — an advance paid straight to the partner's UPI ID before the
+ *                 visit; the guest shares the UPI reference and the partner
+ *                 verifies it
+ * online_prepay — an advance paid online through Lessgo's payment gateway
+ *                 into the partner's own Cashfree account; confirmed and
+ *                 refunded automatically
  */
-export type VenuePaymentMode = 'free' | 'pay_at_venue' | 'upi_prepay';
+export type VenuePaymentMode = 'free' | 'pay_at_venue' | 'upi_prepay' | 'online_prepay';
 
-/** upi_prepay: full price, a fixed amount, an amount per guest, or a percentage. */
+/** Advances: full price, a fixed amount, an amount per guest, or a percentage. */
 export type VenueAdvanceType = 'full' | 'fixed' | 'per_person' | 'percent';
 
 export interface VenuePaymentSetup {
   mode: VenuePaymentMode;
-  /** upi_prepay only. */
+  /** upi_prepay / online_prepay only. */
   advanceType?: VenueAdvanceType;
   /** fixed / per_person (paise). */
   advanceMinor?: number;
@@ -427,7 +430,7 @@ export interface VenueBookingPayment {
   status: VenuePaymentStatus;
   /** Estimated full price of the booking. */
   totalMinor: number;
-  /** Paid in advance (upi_prepay); 0 otherwise. */
+  /** Paid in advance (upi_prepay / online_prepay); 0 otherwise. */
   advanceMinor: number;
   /** Left to pay at the venue (total − advance, never negative). */
   balanceMinor: number;
@@ -436,6 +439,76 @@ export interface VenueBookingPayment {
   submittedAt?: string;
   verifiedAt?: string;
   refundedAt?: string;
+  /** online_prepay: what happened online. */
+  online?: VenueOnlinePayment;
+}
+
+/** An advance paid online (online_prepay). */
+export interface VenueOnlinePayment {
+  /** The guest's last try failed or was abandoned; they can pay again. */
+  lastAttempt?: 'failed' | 'dropped';
+  paidAt?: string;
+  /** The automatic refund of the advance. */
+  refund?: {
+    /** failed: the gateway couldn't refund it — the partner refunds by hand. */
+    status: 'pending' | 'success' | 'failed';
+    amountMinor: number;
+    requestedAt: string;
+    updatedAt: string;
+  };
+}
+
+/**
+ * POST /api/offers/venue-bookings/:id/checkout (the app, for the booking's
+ * holder while the advance is due). For Cashfree, `checkoutUrl` is the
+ * website's /pay/venue/:bookingId with the payment session in the fragment.
+ */
+export interface VenueCheckout {
+  /** Open it in the system browser (UPI apps open from there). */
+  checkoutUrl: string;
+  orderId: string;
+  /** Pay before this; ask for a new checkout afterwards. */
+  expiresAt: string;
+  /** "test" = Lessgo's built-in test checkout (no real money). */
+  mode: OnlinePaymentsMode;
+}
+
+export type OnlinePaymentsMode = 'test' | 'sandbox' | 'production';
+
+/**
+ * A partner's online payments account (Cashfree sub-merchant onboarded by
+ * Lessgo): pending until Cashfree activates it after KYC.
+ */
+export type OnlinePaymentsStatus = 'not_started' | 'pending' | 'active' | 'rejected' | 'suspended';
+
+/** GET /api/partner/online-payments (owners). */
+export interface OnlinePaymentsView {
+  /** Lessgo takes online payments in this environment. */
+  available: boolean;
+  mode?: OnlinePaymentsMode;
+  status: OnlinePaymentsStatus;
+  account?: {
+    merchantId: string;
+    name: string;
+    email: string;
+    phone: string;
+    /** The page Cashfree reviews: the public Partner page. */
+    siteUrl: string;
+    createdAt: string;
+    updatedAt: string;
+    /** The provider's own status, e.g. "CREATED". */
+    providerStatus?: string;
+  };
+}
+
+/** POST /api/partner/online-payments/start — create the Cashfree account. */
+export interface OnlinePaymentsStartInput {
+  /** Registered business name (defaults to the legal name on file). */
+  legalName?: string;
+  /** Defaults to the owner's login email. */
+  email?: string;
+  /** 10-digit mobile for Cashfree's KYC contact. */
+  phone: string;
 }
 
 /** The coupon on the booking's event (same partner) — redeemed at the venue. */

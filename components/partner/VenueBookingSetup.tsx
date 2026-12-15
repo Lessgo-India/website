@@ -1,13 +1,15 @@
 'use client';
 
 import Link from 'next/link';
-import { useId, useMemo, useState, type ReactNode } from 'react';
+import { usePathname, useRouter } from 'next/navigation';
+import { useCallback, useId, useMemo, useState, type ReactNode } from 'react';
 import { AlertTriangle, CalendarPlus, CheckCircle2, Loader2, Plus, Save, Store, Trash2 } from 'lucide-react';
 import { formatDayLabel, formatInr, formatTimeOfDay } from '@web/lib/partner/format';
 import {
   conflictingBookingRefs,
   getBookingAvailability,
   getBookingSetup,
+  getOnlinePayments,
   removeBookingDateOverride,
   saveBookingSetup,
   setBookingDateOverride,
@@ -15,6 +17,8 @@ import {
 } from '@web/lib/partner/partnerApi';
 import { can, minorToRupeesInput, rupeesToMinor } from '@web/lib/partner/rules';
 import type {
+  OnlinePaymentsStatus,
+  OnlinePaymentsView,
   PartnerBookingSetupOutlet,
   VenueAdvanceType,
   VenueApproval,
@@ -47,8 +51,10 @@ import {
   bookingSetupProblems,
   dateOverrideProblem,
   formatInterval,
+  isAdvanceMode,
   istDay,
 } from '@web/lib/partner/venueRules';
+import OnlinePaymentsCard, { ONLINE_PAYMENTS_ANCHOR } from './OnlinePaymentsCard';
 import { useSignedInPartner } from './PartnerSessionProvider';
 import {
   AffectedBookingRefs,
@@ -72,13 +78,39 @@ import { usePartnerQuery } from './usePartnerQuery';
 import VenueBookingsTabs from './VenueBookingsTabs';
 import VenuePayoutCard from './VenuePayoutCard';
 
-export default function VenueBookingSetup() {
+/** `returnedFromCashfree`: ?payments=onboarding — Cashfree sent the owner back from verifying the business. */
+export default function VenueBookingSetup({ returnedFromCashfree = false }: { returnedFromCashfree?: boolean }) {
   const session = useSignedInPartner();
+  const router = useRouter();
+  const pathname = usePathname();
   const isOwner = can(session.user.role, 'payouts');
   const query = usePartnerQuery(() => getBookingSetup(session), `${session.partner.id}:booking-setup`);
+  // Owners only (payouts): managers can't see the account, so the setup form can't tell whether it's on.
+  const online = usePartnerQuery(
+    () => (isOwner ? getOnlinePayments(session) : Promise.resolve(null)),
+    `${session.partner.id}:online-payments:${isOwner}`,
+  );
+  const [returned, setReturned] = useState(returnedFromCashfree);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const outlets = query.data?.outlets ?? [];
   const selected = outlets.find((entry) => entry.outlet.id === selectedId) ?? outlets[0];
+  const reloadSetup = query.reload;
+  const setOnline = online.setData;
+  const showOnline = isOwner && online.data?.available !== false;
+
+  const onlineChanged = useCallback(
+    (view: OnlinePaymentsView) => {
+      setOnline(() => view);
+      // Outlets taking online advances become bookable once the account is active.
+      reloadSetup();
+    },
+    [reloadSetup, setOnline],
+  );
+  const returnHandled = useCallback(() => {
+    setReturned(false);
+    // Drop ?payments= so a reload doesn't re-check again.
+    router.replace(pathname, { scroll: false });
+  }, [pathname, router]);
 
   function replaceOutlet(updated: PartnerBookingSetupOutlet) {
     query.setData((current) =>
@@ -125,6 +157,7 @@ export default function VenueBookingSetup() {
                 entry={selected}
                 workingHours={query.data.workingHours}
                 payout={query.data.payout}
+                onlinePayments={online.data}
                 isOwner={isOwner}
                 onChange={replaceOutlet}
               />
@@ -134,7 +167,7 @@ export default function VenueBookingSetup() {
       ) : null}
 
       {isOwner && query.data ? (
-        <div className="mt-6">
+        <div className={`mt-6 grid items-start gap-6 ${showOnline ? 'xl:grid-cols-2' : ''}`}>
           <VenuePayoutCard
             payout={query.data.payout}
             onSaved={(payout) => {
@@ -143,6 +176,16 @@ export default function VenueBookingSetup() {
               query.reload();
             }}
           />
+          {showOnline ? (
+            <OnlinePaymentsCard
+              view={online.data}
+              error={online.error}
+              onRetry={online.reload}
+              onChange={onlineChanged}
+              returned={returned}
+              onReturnHandled={returnHandled}
+            />
+          ) : null}
         </div>
       ) : null}
     </>
@@ -208,12 +251,15 @@ function OutletSetup({
   entry,
   workingHours,
   payout,
+  onlinePayments,
   isOwner,
   onChange,
 }: {
   entry: PartnerBookingSetupOutlet;
   workingHours: WorkingHours;
   payout: VenuePayoutDetails | null;
+  /** Owners' online payments account; null for managers (or while it loads). */
+  onlinePayments: OnlinePaymentsView | null;
   isOwner: boolean;
   onChange: (entry: PartnerBookingSetupOutlet) => void;
 }) {
@@ -280,7 +326,14 @@ function OutletSetup({
         ) : null}
       </Card>
 
-      <SetupForm entry={entry} workingHours={workingHours} payout={payout} isOwner={isOwner} onSaved={onChange} />
+      <SetupForm
+        entry={entry}
+        workingHours={workingHours}
+        payout={payout}
+        onlinePayments={onlinePayments}
+        isOwner={isOwner}
+        onSaved={onChange}
+      />
 
       {setup ? (
         <>
@@ -422,9 +475,9 @@ function toSetupInput(draft: SetupDraft, enabled: boolean): VenueBookingSetupInp
       bookingNote: draft.bookingNote.trim(),
     },
     payment:
-      draft.paymentMode === 'upi_prepay'
+      isAdvanceMode(draft.paymentMode)
         ? {
-            mode: 'upi_prepay',
+            mode: draft.paymentMode,
             advanceType: draft.advanceType,
             ...(draft.advanceType === 'fixed' || draft.advanceType === 'per_person'
               ? { advanceMinor: rupeesToMinor(draft.advanceAmount) ?? 0 }
@@ -453,12 +506,14 @@ function SetupForm({
   entry,
   workingHours,
   payout,
+  onlinePayments,
   isOwner,
   onSaved,
 }: {
   entry: PartnerBookingSetupOutlet;
   workingHours: WorkingHours;
   payout: VenuePayoutDetails | null;
+  onlinePayments: OnlinePaymentsView | null;
   isOwner: boolean;
   onSaved: (entry: PartnerBookingSetupOutlet) => void;
 }) {
@@ -474,6 +529,12 @@ function SetupForm({
   const details = BOOKING_TYPE_DETAILS[draft.type];
   const words = UNIT_WORDS[draft.type];
   const seat = draft.type === 'seat';
+  // "Online advance" only where Lessgo takes online payments (owners know; managers can't see the
+  // account, and the offers service refuses it with a 422 where it isn't offered). An outlet
+  // already set to it keeps the option.
+  const paymentModes = (Object.keys(PAYMENT_MODE_DETAILS) as VenuePaymentMode[]).filter(
+    (mode) => mode !== 'online_prepay' || baseline.paymentMode === 'online_prepay' || (isOwner ? !!onlinePayments?.available : true),
+  );
   const update = (patch: Partial<SetupDraft>) => {
     setDraft((current) => ({ ...current, ...patch }));
     setSaved(null);
@@ -501,7 +562,7 @@ function SetupForm({
     setError(null);
     setConflictRefs([]);
     setSaved(null);
-    if (draft.paymentMode === 'upi_prepay' && (draft.advanceType === 'fixed' || draft.advanceType === 'per_person') && !rupeesToMinor(draft.advanceAmount)) {
+    if (isAdvanceMode(draft.paymentMode) && (draft.advanceType === 'fixed' || draft.advanceType === 'per_person') && !rupeesToMinor(draft.advanceAmount)) {
       setError('Enter the advance in rupees, e.g. 500.');
       return;
     }
@@ -974,8 +1035,8 @@ function SetupForm({
       <Card title="Payment">
         <fieldset>
           <legend className="sr-only">How guests pay</legend>
-          <div className="grid gap-3 sm:grid-cols-3">
-            {(Object.keys(PAYMENT_MODE_DETAILS) as VenuePaymentMode[]).map((mode) => (
+          <div className="grid gap-3 sm:grid-cols-2">
+            {paymentModes.map((mode) => (
               <RadioCard
                 key={mode}
                 name={`payment-${entry.outlet.id}`}
@@ -987,7 +1048,7 @@ function SetupForm({
             ))}
           </div>
         </fieldset>
-        {draft.paymentMode === 'upi_prepay' ? (
+        {isAdvanceMode(draft.paymentMode) ? (
           <div className="mt-4 grid gap-4 sm:grid-cols-2">
             <div>
               <label htmlFor={`advance-type-${entry.outlet.id}`} className={labelClass}>
@@ -1025,7 +1086,9 @@ function SetupForm({
                 decimal
               />
             ) : null}
-            {isOwner && !payout?.upiId ? (
+            {draft.paymentMode === 'online_prepay' ? (
+              <OnlineAdvanceNote isOwner={isOwner} status={onlinePayments?.status ?? null} />
+            ) : isOwner && !payout?.upiId ? (
               <p role="note" className="flex gap-2 rounded-md border border-warn bg-warn-tint px-3 py-2 text-sm text-ink sm:col-span-2">
                 <AlertTriangle className="mt-0.5 h-4 w-4 flex-none text-warn" aria-hidden="true" />
                 Add your UPI ID under Payment details below — guests can’t pay an advance without it.
@@ -1063,6 +1126,44 @@ function SetupForm({
         </div>
       </div>
     </form>
+  );
+}
+
+const ONLINE_ADVANCE_WAITING: Partial<Record<OnlinePaymentsStatus, string>> = {
+  not_started: 'Guests can’t pay online until online payments are on.',
+  pending: 'Guests can pay online once Cashfree has verified your business.',
+  rejected: 'Cashfree didn’t approve your online payments account, so guests can’t pay online.',
+  suspended: 'Cashfree has suspended your online payments account, so guests can’t pay online.',
+};
+
+/** Under "Online advance": where the money goes, or what's still missing before guests can pay. */
+function OnlineAdvanceNote({ isOwner, status }: { isOwner: boolean; status: OnlinePaymentsStatus | null }) {
+  if (!isOwner) {
+    return (
+      <p className={`${hintClass} sm:col-span-2`}>
+        Guests pay online into the Cashfree account the account owner sets up under Payment details.
+      </p>
+    );
+  }
+  if (status === 'active') {
+    return (
+      <p className={`${hintClass} sm:col-span-2`}>
+        Guests pay online and the advance settles to your Cashfree account. When money has to go back — you decline or cancel, or the
+        guest cancels in time — it’s refunded automatically.
+      </p>
+    );
+  }
+  return (
+    <p role="note" className="flex gap-2 rounded-md border border-warn bg-warn-tint px-3 py-2 text-sm text-ink sm:col-span-2">
+      <AlertTriangle className="mt-0.5 h-4 w-4 flex-none text-warn" aria-hidden="true" />
+      <span>
+        {(status && ONLINE_ADVANCE_WAITING[status]) ?? ONLINE_ADVANCE_WAITING.not_started}{' '}
+        <a href={`#${ONLINE_PAYMENTS_ANCHOR}`} className="font-semibold text-profile underline-offset-2 hover:underline">
+          {status === 'pending' ? 'Finish setting up online payments' : status === 'rejected' || status === 'suspended' ? 'See Online payments' : 'Set up online payments'}
+        </a>
+        .
+      </span>
+    </p>
   );
 }
 

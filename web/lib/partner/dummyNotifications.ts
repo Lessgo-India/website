@@ -10,6 +10,7 @@
  */
 import type { DemoVenueBooking, DemoVenueRecord } from './dummyVenues';
 import type { PartnerNotification, PartnerNotificationKind, PartnerRole, PartnerVenueQuery } from './types';
+import { isAdvanceMode } from './venueRules';
 
 /** One partner's alert list and its logins' inboxes, as the demo store keeps them. */
 export interface DemoNotificationRecord {
@@ -97,6 +98,8 @@ const BOOKING_TITLES: Record<BookingKind, string> = {
   booking_advance_due: 'New booking — advance due',
   booking_auto_declined: 'Request declined automatically',
   booking_payment_reported: 'Advance reported — check it',
+  booking_paid: 'Advance paid online',
+  booking_refund_failed: 'Refund failed — refund it yourself',
   booking_cancelled: 'Booking cancelled',
 };
 
@@ -110,6 +113,8 @@ function bookingAlert(kind: BookingKind, booking: DemoVenueBooking, createdAt: s
     booking_advance_due: `Waiting for the ${advance} advance.`,
     booking_auto_declined: 'You can still accept it while the slot is free.',
     booking_payment_reported: `${advance} paid${booking.payment.upiRef ? ` (UTR ${booking.payment.upiRef})` : ''} — mark it received once it’s in your account.`,
+    booking_paid: `${advance} paid online — ${booking.status === 'pending' ? 'accept or decline it' : 'it’s confirmed'}.`,
+    booking_refund_failed: `The ${advance} online refund didn’t go through — refund the guest yourself, then mark it refunded.`,
   };
   return {
     key: `${kind}:${booking.id}`,
@@ -140,7 +145,7 @@ function queryAlert(kind: 'query_new' | 'query_reply', query: PartnerVenueQuery,
 function newBookingKind(booking: DemoVenueBooking): BookingKind {
   if (booking.autoDeclined) return 'booking_auto_declined';
   if (booking.approval === 'manual') return 'booking_request';
-  return booking.payment.mode === 'upi_prepay' && booking.payment.advanceMinor > 0 ? 'booking_advance_due' : 'booking_new';
+  return isAdvanceMode(booking.payment.mode) && booking.payment.advanceMinor > 0 ? 'booking_advance_due' : 'booking_new';
 }
 
 /** Everything the demo bookings and questions would have alerted about by `now`, newest first. */
@@ -149,6 +154,9 @@ function demoAlerts(record: DemoVenueRecord, now: number): DemoAlert[] {
   for (const booking of record.bookings) {
     alerts.push(bookingAlert(newBookingKind(booking), booking, booking.createdAt));
     if (booking.payment.submittedAt) alerts.push(bookingAlert('booking_payment_reported', booking, booking.payment.submittedAt));
+    const online = booking.payment.online;
+    if (online?.paidAt) alerts.push(bookingAlert('booking_paid', booking, online.paidAt));
+    if (online?.refund?.status === 'failed') alerts.push(bookingAlert('booking_refund_failed', booking, online.refund.updatedAt));
     if (booking.status === 'cancelled' && booking.closedBy === 'guest' && booking.closedAt) {
       alerts.push(bookingAlert('booking_cancelled', booking, booking.closedAt));
     }

@@ -204,6 +204,11 @@ export const PAYMENT_MODE_DETAILS: Record<
     summary:
       'Guests pay an advance to your UPI ID and share the reference; you verify it.',
   },
+  online_prepay: {
+    label: 'Online advance',
+    summary:
+      "Guests pay an advance online (UPI, cards, netbanking) into your own Cashfree account. It's confirmed and refunded automatically.",
+  },
 };
 
 export const ADVANCE_TYPE_LABELS: Record<VenueAdvanceType, string> = {

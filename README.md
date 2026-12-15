@@ -328,7 +328,7 @@ allowlist and the admin/portal Content-Security-Policy.
 | `/partner/page` — public page editor with a live phone preview | owners, managers | `venue-profile` (GET/PUT), `venue-profile/publish`, `media` |
 | `/partner/venue-bookings` — bookings (with the guest's phone) and their actions | owners, managers; cashiers see their outlet | `bookings`, `bookings/:id`, `bookings/:id/actions` |
 | `/partner/venue-bookings/insights` — bookings, guests, requests answered, auto-declines, questions and advances for 7–180 days; daily bookings, popular times (IST weekday × hour), top units and outlets | owners, managers | `venue-analytics?days&outletId` |
-| `/partner/venue-bookings/setup` — one booking type per outlet, how new bookings are handled, dates, availability preview; payment details for owners | owners, managers | `booking-setup` (+ `/:outletId`, `/dates`, `/availability`), `payout` |
+| `/partner/venue-bookings/setup` — one booking type per outlet, how new bookings are handled, how guests pay, dates, availability preview; payment details and online payments for owners | owners, managers | `booking-setup` (+ `/:outletId`, `/dates`, `/availability`), `payout`, `online-payments` (+ `/start`, `/onboarding-link`, `/refresh`) |
 | `/partner/queries` — inbox and replies | owners, managers | `queries`, `queries/:id`, `queries/:id/messages` |
 
 Venue bookings exist for in-store partners only; every partner type has a page
@@ -371,6 +371,71 @@ booked partners). The admin BFF allowlists those paths (`?days` 1–365; the
 PUT's body is checked by shape), and dummy mode computes the same views from
 the demo store.
 
+### Online advances (Cashfree)
+
+An outlet can take its advance (full price, a fixed amount, per guest or a
+percentage, like **Advance via UPI**) as an **Online advance**
+(`online_prepay`): guests pay online — UPI, cards or netbanking — into the
+partner's **own Cashfree account**. Lessgo is a Cashfree *Embedded Payments
+Partner*: it creates each partner as a Cashfree sub-merchant, the money
+settles to the venue, Cashfree's fees apply and Lessgo takes none. UPI
+advances (`upi_prepay`) are unchanged.
+
+- **Online payments card** (setup page, owners only — permission `payouts`,
+  feature `bookings`; hidden, with the **Online advance** option, when
+  `GET online-payments` says `available: false`): *not started* → a short
+  explainer and **Start online payments** (registered business name prefilled
+  from the legal name, email from the owner, a required 10-digit mobile;
+  `POST online-payments/start`) → *pending* → **Verify with Cashfree** (`POST
+  online-payments/onboarding-link` opens Cashfree's KYC page in a new tab,
+  valid about an hour, also shown as a link) and **Check status** (`POST
+  online-payments/refresh`) → *active* (merchant ID and contact on file).
+  *Rejected* and *suspended* accounts point to Cashfree support. A **Test
+  mode** / **Sandbox** badge shows outside production. Cashfree sends the owner
+  back to `/partner/venue-bookings/setup?payments=onboarding`, which re-checks
+  the account once and says where it stands. 409 `merchant_email_taken`, 422
+  `payments_rejected` and 409 `not_configured` show the server's message.
+- **Setup form**: “Online advance” takes the same advance fields as UPI; until
+  online payments are active it explains what's missing and links to the
+  card, and the outlet's `problems` include “Finish setting up online payments
+  under Payment details to take online advances.” Managers can't see the
+  account (owners only), so they always get the option; where online payments
+  aren't offered the server refuses it with a 422.
+- **Bookings**: online advances read “Paid online <time>”, “Waiting for the
+  online advance” or “Last try failed”; refunds “Refund in progress”,
+  “Refunded”, or “Automatic refund failed — refund the guest yourself, then
+  mark it refunded”. There's no **Mark advance received** for them (the gateway
+  verifies payments) and **Mark refunded** only appears once an automatic
+  refund failed. The inbox adds `booking_paid` (“Advance paid online”) and
+  `booking_refund_failed` (“Refund failed — refund it yourself”).
+- **Checkout pages** (public, `noindex`, no site chrome, analytics, consent
+  banner or website sign-in): the app opens
+  `/pay/venue/<bookingId>#session=<payment_session_id>&mode=<sandbox|production>&order=<orderId>&amount=<paise>&venue=<name>`
+  in the phone's browser. The session stays in the fragment — read in the
+  browser, never sent to the server — and the page shows “Pay ₹X advance to
+  <venue>”, loads Cashfree's JS SDK v3 and opens its checkout
+  (`Cashfree({ mode }).checkout({ paymentSessionId, redirectTarget: '_self' })`)
+  by itself once per order, with a **Pay** button for retries. A missing or
+  malformed fragment (or one for another booking) says “This payment link is
+  incomplete. Go back to Lessgo and tap Pay again.” Cashfree returns guests to
+  `/pay/venue/<bookingId>/done?order_id=…`, which never claims success (the
+  offers service learns it from Cashfree's webhook): “Payment submitted —
+  we’re confirming it” and **Open Lessgo** (`myapp://venues/bookings/<id>`).
+  [`proxy.ts`](proxy.ts) gives `/pay/*` its own nonce CSP: scripts from
+  `https://sdk.cashfree.com` only, and `connect-src`, `frame-src` and
+  `form-action` limited to `sdk.cashfree.com`, `api.cashfree.com`,
+  `sandbox.cashfree.com`, `payments.cashfree.com` and
+  `payments-test.cashfree.com` (the rest of the site is unchanged); `/pay/`
+  is also `X-Robots-Tag: noindex` and disallowed in `robots.txt`. Cashfree
+  only opens checkouts on whitelisted domains — add the site's domain in the
+  Cashfree dashboard before going live.
+
+In dummy mode online payments are available in test mode: starting them makes
+the account active at once and there's never a verification link. Brew Bros'
+account is already active, and its Whitefield outlet takes ₹200-a-guest
+online advances (paid, waiting, a failed try, refunded and a failed refund);
+declining or cancelling a paid one refunds it automatically a minute later.
+
 ### Public Partner pages
 
 `/venues/<handle>` is a partner's page on the website, server-rendered from
@@ -390,7 +455,8 @@ marketing pages sit outside the portal's Content-Security-Policy.
 ### Notifications
 
 New bookings (request, confirmed, advance due, declined automatically),
-advances reported, guest cancellations and guest questions or replies reach
+advances reported or paid online, failed online refunds, guest cancellations
+and guest questions or replies reach
 the logins on the partner's **alert list** — by default the owners; counter
 staff on it only get bookings at their own outlet, never questions. Owners
 choose the list under **Settings → Notifications** (`PUT
@@ -444,6 +510,7 @@ lessgo-website/
 │   │   └── terms/
 │   ├── api/early-access/    # MongoDB-backed interest signup endpoint
 │   ├── e/[id]/              # Event deep link (SSR, indexable)
+│   ├── pay/venue/[bookingId]/ # Online advance checkout (Cashfree) and /done
 │   ├── onboarding/          # Phone + OTP
 │   ├── me/                  # Signed-in home
 │   ├── globals.css          # Design tokens, base styles, luma-* compat layer

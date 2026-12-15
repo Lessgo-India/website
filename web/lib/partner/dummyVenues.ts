@@ -11,10 +11,13 @@
  *
  * TODO(backend): delete together with dummyData.ts and demoStore.ts.
  */
+import { publicVenueUrl } from './config';
 import type { DemoState } from './demoStore';
 import { districtName, stateCodeOfDistrict } from './indiaGeo';
-import { addDays, clockMinutes, emptyWorkingHours, hasAnyHours, istDay, istInstant, weekdayOf } from './venueRules';
+import { addDays, clockMinutes, emptyWorkingHours, hasAnyHours, isAdvanceMode, istDay, istInstant, weekdayOf } from './venueRules';
 import type {
+  OnlinePaymentsStatus,
+  OnlinePaymentsView,
   PartnerAccount,
   PartnerBookingAction,
   PartnerOutlet,
@@ -30,6 +33,7 @@ import type {
   VenueBookingUnit,
   VenueCompleteness,
   VenueHiddenByLessgo,
+  VenueOnlinePayment,
   VenuePaymentSetup,
   VenuePaymentStatus,
   VenuePayoutDetails,
@@ -61,6 +65,14 @@ export interface DemoVenueRecord {
   queries: PartnerVenueQuery[];
   /** Lessgo hid the page from the app (Admin → Partners); it stays editable. */
   hidden?: VenueHiddenByLessgo;
+  /** The owner's online payments account (absent = not started). */
+  onlinePayments?: DemoOnlinePayments;
+}
+
+/** A Cashfree sub-merchant as the demo keeps it; the demo's provider is in test mode. */
+export interface DemoOnlinePayments {
+  status: OnlinePaymentsStatus;
+  account: NonNullable<OnlinePaymentsView['account']>;
 }
 
 // ── Small builders ──────────────────────────────────────────────────────────
@@ -323,6 +335,22 @@ const SETUP_SEEDS: Record<string, Record<string, SetupFields>> = {
         { day: 6, approval: 'instant', note: 'Brunch pop-up — confirmed straight away' },
       ],
     },
+    // Online advances through Brew Bros' (test mode) Cashfree account: confirmed once paid.
+    out_brb_whitefield: {
+      enabled: true,
+      type: 'table',
+      units: [unit('unt_brb_wf_4', '4-seater', 4, 4, 2, 350, 'per_person'), unit('unt_brb_wf_8', 'Long table (8)', 2, 8, 5, 350, 'per_person')],
+      slotMinutes: 120,
+      rules: rules({
+        minPartySize: 2,
+        maxPartySize: 8,
+        minLeadMinutes: 120,
+        freeCancellationHours: 12,
+        cancellationNote: 'Free cancellation up to 12 hours before — the advance goes back to you automatically.',
+        houseRules: ['Minimum spend ₹350 per guest, adjusted in the bill.'],
+      }),
+      payment: { mode: 'online_prepay', advanceType: 'per_person', advanceMinor: 20_000 },
+    },
   },
   ptr_strike_zone: {
     out_stz_lower_parel: {
@@ -425,6 +453,31 @@ const PAYOUT_SEEDS: Record<string, Omit<VenuePayoutDetails, 'updatedAt'>> = {
   },
 };
 
+/** Online payments accounts already made (the demo's test provider activates them at once). */
+const ONLINE_PAYMENT_SEEDS: Record<string, { name: string; email: string; phone: string; daysAgo: number }> = {
+  ptr_brew_bros: { name: 'Brew Brothers Hospitality Pvt Ltd', email: 'partnerships@brewbros.example', phone: '9876500001', daysAgo: 12 },
+};
+
+/**
+ * The account POST online-payments/start makes — active straight away, like
+ * the offers service's built-in test provider (Cashfree keeps it pending
+ * until the owner's KYC is approved).
+ */
+export function demoOnlineAccount(account: PartnerAccount, details: { name: string; email: string; phone: string }, at: string): DemoOnlinePayments {
+  return {
+    status: 'active',
+    account: {
+      merchantId: `lessgo_${account.handle.replace(/[^A-Za-z0-9_-]/g, '-')}`.slice(0, 40),
+      name: details.name,
+      email: details.email,
+      phone: details.phone,
+      siteUrl: publicVenueUrl(account.handle),
+      createdAt: at,
+      updatedAt: at,
+    },
+  };
+}
+
 function seedSetups(partnerId: string, outlets: readonly PartnerOutlet[], now: number): Record<string, VenueBookingSetup> {
   const today = istDay(now);
   const setups: Record<string, VenueBookingSetup> = {};
@@ -470,8 +523,10 @@ interface BookingSeed {
   /** Venues always get the guest's mobile for a booking. */
   phone: string;
   notes?: string;
-  /** upi_prepay: defaults to what the status implies. */
+  /** Advances: defaults to what the status implies. */
   paid?: Extract<VenuePaymentStatus, 'due' | 'submitted' | 'verified' | 'refund_due' | 'refunded'>;
+  /** online_prepay: a failed try while it's due, or how the automatic refund went. */
+  online?: { lastAttempt?: 'failed' | 'dropped'; refund?: 'pending' | 'success' | 'failed' };
   offer?: { campaignId: string; label: string };
   closedBy?: VenueBookingActor;
   reason?: string;
@@ -496,6 +551,12 @@ const BOOKING_SEEDS: Record<string, BookingSeed[]> = {
     { outletId: 'out_brb_hsr', unitId: 'unt_brb_hsr_12', day: -1, start: '20:00', partySize: 8, status: 'cancelled', holder: 'Kabir S.', phone: '9811045678', paid: 'refund_due', closedBy: 'partner', reason: 'Kitchen maintenance — we’re sorry for the trouble.', bookedHoursAgo: 96 },
     { outletId: 'out_brb_hsr', unitId: 'unt_brb_hsr_4', day: 8, start: '18:00', partySize: 4, status: 'declined', holder: 'Ananya R.', phone: '9845012345', closedBy: 'partner', reason: 'Fully booked for a private event that evening.', bookedHoursAgo: 10 },
     { outletId: 'out_brb_hsr', unitId: 'unt_brb_hsr_4', day: -6, start: '20:00', partySize: 2, status: 'expired', holder: 'Diya M.', phone: '9900112233', bookedHoursAgo: 170 },
+    // Whitefield takes online advances: confirmed when paid, refunded automatically.
+    { outletId: 'out_brb_whitefield', unitId: 'unt_brb_wf_4', day: 0, start: '20:00', partySize: 4, status: 'confirmed', holder: 'Tanvi S.', phone: '9845011122', bookedHoursAgo: 26 },
+    { outletId: 'out_brb_whitefield', unitId: 'unt_brb_wf_8', day: 1, start: '18:00', partySize: 7, status: 'pending', holder: 'Aditya R.', phone: '9880099887', notes: 'Farewell dinner — can we bring a cake?', bookedHoursAgo: 1 },
+    { outletId: 'out_brb_whitefield', unitId: 'unt_brb_wf_4', day: 2, start: '12:00', partySize: 3, status: 'pending', holder: 'Meghna P.', phone: '9900776655', online: { lastAttempt: 'failed' }, bookedHoursAgo: 2 },
+    { outletId: 'out_brb_whitefield', unitId: 'unt_brb_wf_4', day: 3, start: '20:00', partySize: 4, status: 'cancelled', holder: 'Karan J.', phone: '9845055443', paid: 'refunded', online: { refund: 'success' }, closedBy: 'guest', reason: 'Our trip got postponed.', bookedHoursAgo: 40 },
+    { outletId: 'out_brb_whitefield', unitId: 'unt_brb_wf_8', day: 4, start: '20:00', partySize: 6, status: 'cancelled', holder: 'Sneha L.', phone: '9886677889', paid: 'refund_due', online: { refund: 'failed' }, closedBy: 'partner', reason: 'Closed for a private event that evening.', bookedHoursAgo: 30 },
   ],
   ptr_strike_zone: [
     { outletId: 'out_stz_lower_parel', unitId: 'unt_stz_lp_lane', day: 0, start: '18:00', quantity: 2, partySize: 10, status: 'confirmed', holder: 'Rohit V.', phone: '9820045678', bookedHoursAgo: 28 },
@@ -536,9 +597,9 @@ export function bookingTotalMinor(unitPrice: Pick<VenueBookingUnit, 'priceMinor'
   return unitPrice.priceMinor * (unitPrice.priceBasis === 'per_person' ? partySize : quantity);
 }
 
-/** upi_prepay: what's paid ahead of the visit. */
+/** Advances (UPI or online): what's paid ahead of the visit. */
 export function advanceMinorFor(payment: VenuePaymentSetup, totalMinor: number, partySize: number): number {
-  if (payment.mode !== 'upi_prepay') return 0;
+  if (!isAdvanceMode(payment.mode)) return 0;
   switch (payment.advanceType) {
     case 'fixed':
       return payment.advanceMinor ?? 0;
@@ -589,14 +650,20 @@ function buildBooking(
   const quantity = seed.quantity ?? (setup.type === 'seat' ? seed.partySize : 1);
   const totalMinor = bookingTotalMinor(bookedUnit, quantity, seed.partySize);
   const advanceMinor = advanceMinorFor(setup.payment, totalMinor, seed.partySize);
+  const online = setup.payment.mode === 'online_prepay';
   // Declined on arrival: nothing is owed unless the partner accepts it anyway.
   const paymentStatus: VenuePaymentStatus =
-    setup.payment.mode === 'upi_prepay' && !seed.autoDeclined ? (seed.paid ?? defaultPaid(seed.status)) : 'not_required';
+    isAdvanceMode(setup.payment.mode) && !seed.autoDeclined ? (seed.paid ?? defaultPaid(seed.status)) : 'not_required';
   const created = Math.min(now - seed.bookedHoursAgo * HOUR_MS, start - 2 * HOUR_MS);
   const paidAt = created + 0.3 * HOUR_MS;
   const key = `${partnerId}:${index}`;
   const confirmed = seed.status === 'confirmed' || seed.status === 'completed' || seed.status === 'no_show';
-  const confirmedAt = confirmed ? created + (approval === 'manual' ? 1.5 : 0.4) * HOUR_MS : undefined;
+  // An online advance confirms an instant booking the moment it's paid.
+  const confirmedAt = confirmed
+    ? online && approval !== 'manual'
+      ? paidAt
+      : created + (approval === 'manual' ? 1.5 : 0.4) * HOUR_MS
+    : undefined;
   const closedAt: Partial<Record<VenueBookingStatus, number>> = {
     completed: start + 10 * 60_000,
     no_show: start + 45 * 60_000,
@@ -615,7 +682,16 @@ function buildBooking(
   const iso = (at: number) => new Date(at).toISOString();
   const paid = ['submitted', 'verified', 'refund_due', 'refunded'].includes(paymentStatus);
   const verified = ['verified', 'refund_due', 'refunded'].includes(paymentStatus);
-  const latest = Math.max(created, confirmedAt ?? 0, closed ?? 0, paid ? paidAt : 0);
+  // Online refunds start when the booking ends and settle within minutes.
+  const refundSettled = closed !== undefined && online && seed.online?.refund ? closed + 10 * 60_000 : undefined;
+  const onlinePayment: VenueOnlinePayment = {
+    ...(seed.online?.lastAttempt && !paid ? { lastAttempt: seed.online.lastAttempt } : {}),
+    ...(paid ? { paidAt: iso(paidAt) } : {}),
+    ...(seed.online?.refund && closed !== undefined && refundSettled !== undefined
+      ? { refund: { status: seed.online.refund, amountMinor: advanceMinor, requestedAt: iso(closed), updatedAt: iso(refundSettled) } }
+      : {}),
+  };
+  const latest = Math.max(created, confirmedAt ?? 0, closed ?? 0, paid ? paidAt : 0, refundSettled ?? 0);
   return {
     id: `vbk_demo_${partnerId.replace(/^ptr_/, '')}_${index}`,
     ref: bookingRef(key),
@@ -638,9 +714,11 @@ function buildBooking(
       totalMinor,
       advanceMinor,
       balanceMinor: Math.max(0, totalMinor - advanceMinor),
-      ...(paid ? { upiRef: utr(key), submittedAt: iso(paidAt) } : {}),
-      ...(verified ? { verifiedAt: iso(paidAt + 0.5 * HOUR_MS) } : {}),
-      ...(paymentStatus === 'refunded' ? { refundedAt: iso((closed ?? now) + 2 * HOUR_MS) } : {}),
+      ...(paid && !online ? { upiRef: utr(key), submittedAt: iso(paidAt) } : {}),
+      // The gateway verifies an online advance as it's paid; UPI ones wait for the partner.
+      ...(verified ? { verifiedAt: iso(online ? paidAt : paidAt + 0.5 * HOUR_MS) } : {}),
+      ...(paymentStatus === 'refunded' ? { refundedAt: iso(refundSettled ?? (closed ?? now) + 2 * HOUR_MS) } : {}),
+      ...(online && paymentStatus !== 'not_required' && Object.keys(onlinePayment).length > 0 ? { online: onlinePayment } : {}),
     },
     ...(seed.offer ? { offer: { voucherId: `vch_demo_venue_${index}`, ...seed.offer } } : {}),
     ...(seed.status === 'pending' ? { holdExpiresAt: endsAt } : {}),
@@ -884,8 +962,9 @@ export function demoVenueRecordFor(state: DemoState, account: PartnerAccount, no
     record.bookings = seedVenueBookings(account.id, record.setups, outlets, now);
     record.bookingsDay = istDay(now);
     changed = true;
-  } else if (expireLapsedBookings(record.bookings, now)) {
-    changed = true;
+  } else {
+    const expired = expireLapsedBookings(record.bookings, now);
+    changed = settleDemoRefunds(record.bookings, now) || expired;
   }
   // The page's DP is always the account's brand logo.
   if (account.logoUrl) record.profile.logoUrl = account.logoUrl;
@@ -898,6 +977,7 @@ export function seedVenueRecord(account: PartnerAccount, outlets: readonly Partn
   const profile = { ...blankVenueProfile(account), ...PROFILE_SEEDS[account.id]?.(now) };
   const setups = seedSetups(account.id, outlets, now);
   const payout = PAYOUT_SEEDS[account.id];
+  const online = ONLINE_PAYMENT_SEEDS[account.id];
   return {
     profile,
     setups,
@@ -905,6 +985,7 @@ export function seedVenueRecord(account: PartnerAccount, outlets: readonly Partn
     bookings: seedVenueBookings(account.id, setups, outlets, now),
     bookingsDay: istDay(now),
     queries: seedQueries(account.id, outlets, now),
+    ...(online ? { onlinePayments: demoOnlineAccount(account, online, hoursAgo(now, online.daysAgo * 24)) } : {}),
   };
 }
 
@@ -952,6 +1033,7 @@ export function demoSetupProblems(
   profile: VenueProfile,
   payout: VenuePayoutDetails | null,
   hiddenByLessgo = false,
+  hasOnlinePayments = false,
 ): string[] {
   if (!setup) return ['Bookings aren’t set up for this outlet yet.'];
   const problems: string[] = [];
@@ -967,6 +1049,9 @@ export function demoSetupProblems(
   if (setup.payment.mode === 'upi_prepay' && !payout?.upiId) {
     problems.push('Advances need a UPI ID — the account owner adds it under Payment details.');
   }
+  if (setup.payment.mode === 'online_prepay' && !hasOnlinePayments) {
+    problems.push('Finish setting up online payments under Payment details to take online advances.');
+  }
   return problems;
 }
 
@@ -979,6 +1064,42 @@ export function paymentAfterEnd(status: VenuePaymentStatus): VenuePaymentStatus 
   return status;
 }
 
+/** How long the demo's automatic online refunds stay "in progress". */
+const DEMO_REFUND_SETTLE_MS = 60_000;
+
+/**
+ * An online advance owed back is refunded automatically (the offers service
+ * asks Cashfree at once); the demo's refunds settle a minute later.
+ */
+export function startDemoRefund(booking: DemoVenueBooking, at: string): void {
+  const { payment } = booking;
+  if (payment.mode !== 'online_prepay' || payment.status !== 'refund_due') return;
+  payment.online = {
+    ...payment.online,
+    refund: { status: 'pending', amountMinor: payment.advanceMinor, requestedAt: at, updatedAt: at },
+  };
+}
+
+/** Pending demo refunds older than a minute go through. Returns whether any changed. */
+export function settleDemoRefunds(bookings: DemoVenueBooking[], now: number): boolean {
+  let changed = false;
+  for (const booking of bookings) {
+    const { payment } = booking;
+    const refund = payment.online?.refund;
+    if (payment.status !== 'refund_due' || refund?.status !== 'pending') continue;
+    const settled = Date.parse(refund.requestedAt) + DEMO_REFUND_SETTLE_MS;
+    if (settled > now) continue;
+    const at = new Date(settled).toISOString();
+    refund.status = 'success';
+    refund.updatedAt = at;
+    payment.status = 'refunded';
+    payment.refundedAt = at;
+    booking.updatedAt = at;
+    changed = true;
+  }
+  return changed;
+}
+
 /**
  * Pending bookings have no time limit; like the offers service's expiry job,
  * close those whose slot is over. Returns whether any changed.
@@ -989,6 +1110,7 @@ export function expireLapsedBookings(bookings: DemoVenueBooking[], now: number):
     if (booking.status !== 'pending' || Date.parse(booking.endsAt) > now) continue;
     booking.status = 'expired';
     booking.payment.status = paymentAfterEnd(booking.payment.status);
+    startDemoRefund(booking, booking.endsAt);
     booking.closedAt = booking.endsAt;
     booking.closedBy = 'system';
     booking.statusReason = EXPIRED_REASON;
@@ -1084,13 +1206,15 @@ export function demoBookingActions(
   now: number,
 ): PartnerBookingAction[] {
   const actions: PartnerBookingAction[] = [];
-  const paymentOpen = booking.payment.status === 'due' || booking.payment.status === 'submitted';
+  const { payment } = booking;
+  // Online advances are verified by the payment gateway, not by hand.
+  const verifiable = payment.mode === 'upi_prepay' && (payment.status === 'due' || payment.status === 'submitted');
   const ended = now >= Date.parse(booking.endsAt);
   if (booking.status === 'pending') {
     actions.push('confirm', 'decline');
-    if (paymentOpen) actions.push('verify_payment');
+    if (verifiable) actions.push('verify_payment');
   } else if (booking.status === 'confirmed') {
-    if (paymentOpen) actions.push('verify_payment');
+    if (verifiable) actions.push('verify_payment');
     if (now >= Date.parse(istInstant(booking.date, 0))) actions.push('check_in');
     if (now >= Date.parse(booking.startsAt)) actions.push('no_show');
     if (!ended) actions.push('cancel');
@@ -1098,7 +1222,10 @@ export function demoBookingActions(
     // Offered while the slot is upcoming; whether it's still free is checked on accept.
     actions.push('accept');
   }
-  if (booking.payment.status === 'refund_due') actions.push('mark_refunded');
+  // Online refunds are automatic; the partner steps in only when one failed.
+  if (payment.status === 'refund_due' && (payment.mode !== 'online_prepay' || payment.online?.refund?.status === 'failed')) {
+    actions.push('mark_refunded');
+  }
   return actions;
 }
 

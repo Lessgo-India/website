@@ -8,6 +8,7 @@ import {
   dayHoursProblem,
   emptyWorkingHours,
   formatClock,
+  isAdvanceMode,
   istDay,
   isOvernight,
   openStatus,
@@ -146,6 +147,16 @@ test('checks a booking setup before it is saved', () => {
   assert.deepEqual(bookingSetupProblems(setup({ type: 'day', slotMinutes: 1440, dayCheckIn: '25:00' })), [
     'Enter the check-in time like 11:00, or leave it empty.',
   ]);
+});
+
+test('checks online advances like UPI ones', () => {
+  assert.deepEqual([isAdvanceMode('upi_prepay'), isAdvanceMode('online_prepay'), isAdvanceMode('pay_at_venue'), isAdvanceMode('free')], [true, true, false, false]);
+  assert.deepEqual(bookingSetupProblems(setup({ payment: { mode: 'online_prepay', advanceType: 'per_person', advanceMinor: 20_000 } })), []);
+  assert.deepEqual(bookingSetupProblems(setup({ payment: { mode: 'online_prepay', advanceType: 'fixed' } })), ['Enter the advance amount.']);
+  assert.deepEqual(bookingSetupProblems(setup({ payment: { mode: 'online_prepay', advanceType: 'percent', advancePercentBp: 0 } })), [
+    'The advance must be 1–100% of the price.',
+  ]);
+  assert.deepEqual(bookingSetupProblems(setup({ payment: { mode: 'online_prepay' } })), ['Pick how much guests pay in advance.']);
 });
 
 test('handles new bookings by asking, accepting or declining automatically', () => {

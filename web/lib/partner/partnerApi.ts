@@ -52,16 +52,19 @@ import {
   demoAvailability,
   demoBookingActions,
   demoCompleteness,
+  demoOnlineAccount,
   demoRegions,
   demoSetupProblems,
   demoVenueRecordFor,
   fitsGrid,
   paymentAfterEnd,
   slotHasRoom,
+  startDemoRefund,
   type DemoVenueBooking,
   type DemoVenueRecord,
 } from './dummyVenues';
 import { getGeoDistrict, isPincodeInState, stateCodeOfDistrict } from './indiaGeo';
+import { normaliseMobile, onlinePaymentsStartProblems } from './onlinePayments';
 import { partnerMediaError, type PartnerMediaKind, type PartnerMediaUpload } from './partnerMedia';
 import { DEFAULT_ANALYTICS_DAYS, MAX_ANALYTICS_DAYS, venueAnalytics } from './venueAnalytics';
 import {
@@ -91,6 +94,8 @@ import type {
   DeveloperCredentialType,
   IntegrationTestRun,
   OfferTargeting,
+  OnlinePaymentsStartInput,
+  OnlinePaymentsView,
   PartnerAccount,
   PartnerBookingActionInput,
   PartnerBookingSetupOutlet,
@@ -131,6 +136,7 @@ import {
   bookingSetupProblems,
   BOOKING_SETUP_LIMITS,
   dateOverrideProblem,
+  isAdvanceMode,
   isDayString,
   istDay,
   joinList,
@@ -1706,7 +1712,7 @@ function setupOutletView(record: DemoVenueRecord, outlet: PartnerOutlet): Partne
             .sort((a, b) => a.date.localeCompare(b.date)),
         }
       : null,
-    problems: demoSetupProblems(outlet, setup, record.profile, record.payout, !!record.hidden),
+    problems: demoSetupProblems(outlet, setup, record.profile, record.payout, !!record.hidden, record.onlinePayments?.status === 'active'),
   });
 }
 
@@ -1801,7 +1807,7 @@ export async function saveBookingSetup(
       houseRules: input.rules.houseRules.map((rule) => rule.trim()).filter(Boolean),
       bookingNote: input.rules.bookingNote.trim(),
     },
-    payment: input.payment.mode === 'upi_prepay' ? { ...input.payment } : { mode: input.payment.mode },
+    payment: isAdvanceMode(input.payment.mode) ? { ...input.payment } : { mode: input.payment.mode },
     dateOverrides: existing?.dateOverrides ?? [],
     updatedAt: new Date().toISOString(),
   };
@@ -1989,6 +1995,122 @@ export async function saveVenuePayout(session: PartnerSession, input: VenuePayou
   return structuredClone(record.payout);
 }
 
+// ── Online payments (online advances through Cashfree) ──────────────────────
+// Lessgo makes each partner a Cashfree sub-merchant ("Embedded Payments
+// Partner"): guests' online advances settle to the partner's own account and
+// Lessgo takes no fee. Owners only (permission payouts), in-store partners
+// (feature bookings).
+
+function onlinePaymentsOf(body: { onlinePayments?: OnlinePaymentsView } | null): OnlinePaymentsView {
+  if (!body?.onlinePayments) {
+    throw new PartnerApiError('The partner service returned an unexpected response. Try again.', 502, 'bad_response');
+  }
+  return body.onlinePayments;
+}
+
+/** DUMMY: the demo runs on the offers service's built-in test provider. */
+function demoOnlinePaymentsView(record: DemoVenueRecord): OnlinePaymentsView {
+  const online = record.onlinePayments;
+  return structuredClone({
+    available: true,
+    mode: 'test',
+    status: online?.status ?? 'not_started',
+    ...(online ? { account: online.account } : {}),
+  });
+}
+
+/** DUMMY: the guarded record for the online payments routes. */
+function onlinePaymentsContext(session: PartnerSession) {
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'payouts', 'bookings');
+  return { state, account, record: venueRecord(state, account) };
+}
+
+/**
+ * The owner's online payments account: whether Lessgo takes online payments
+ * here (`available`; the portal hides online advances when it doesn't), the
+ * mode (test / sandbox / production) and the account's status.
+ *
+ * DUMMY: available in test mode; nothing started unless the demo seeded it.
+ * BACKEND: GET /api/partner/online-payments → { onlinePayments: OnlinePaymentsView }
+ *   (permission payouts = owners, feature bookings).
+ */
+export async function getOnlinePayments(session: PartnerSession): Promise<OnlinePaymentsView> {
+  if (backendEnabled()) return onlinePaymentsOf(await bff<{ onlinePayments?: OnlinePaymentsView }>('GET', '/online-payments'));
+
+  await pause(250);
+  return demoOnlinePaymentsView(onlinePaymentsContext(session).record);
+}
+
+/**
+ * Create the partner's Cashfree account (once; starting again returns it).
+ * The owner verifies the business on Cashfree's page next
+ * (getOnlinePaymentsOnboardingLink).
+ *
+ * DUMMY: the account is active straight away, like the test provider's.
+ * BACKEND: POST /api/partner/online-payments/start { phone, legalName?, email? } → { onlinePayments }
+ *   | 422 validation (mobile, email, business name) | 409 merchant_email_taken
+ *   | 422 payments_rejected (Cashfree refused) | 409 not_configured (not available here).
+ */
+export async function startOnlinePayments(session: PartnerSession, input: OnlinePaymentsStartInput): Promise<OnlinePaymentsView> {
+  if (backendEnabled()) {
+    return onlinePaymentsOf(await bff<{ onlinePayments?: OnlinePaymentsView }>('POST', '/online-payments/start', input));
+  }
+
+  await pause(600);
+  const { state, account, record } = onlinePaymentsContext(session);
+  if (!record.onlinePayments) {
+    const name = (input.legalName?.trim() || account.legalName).slice(0, 100);
+    const email = (input.email?.trim() || session.user.email || account.contactEmail).toLowerCase();
+    const problem = onlinePaymentsStartProblems({ legalName: name, email, phone: input.phone })[0];
+    if (problem) throw new PartnerApiError(problem, 422, 'validation');
+    record.onlinePayments = demoOnlineAccount(account, { name, email, phone: normaliseMobile(input.phone) ?? input.phone }, new Date().toISOString());
+    persist(state);
+  }
+  return demoOnlinePaymentsView(record);
+}
+
+/**
+ * Cashfree's page where the owner verifies the business (KYC) — valid for
+ * about an hour; Cashfree sends them back to
+ * /partner/venue-bookings/setup?payments=onboarding. No link once the account
+ * is active.
+ *
+ * DUMMY: the demo's accounts are active at once, so there's never a link.
+ * BACKEND: POST /api/partner/online-payments/onboarding-link → { onlinePayments, link?: { url, expiresAt? } }
+ *   | 409 invalid_state (start first) | 409 not_configured.
+ */
+export async function getOnlinePaymentsOnboardingLink(
+  session: PartnerSession,
+): Promise<{ onlinePayments: OnlinePaymentsView; link?: { url: string; expiresAt?: string } }> {
+  if (backendEnabled()) {
+    const body = await bff<{ onlinePayments?: OnlinePaymentsView; link?: { url: string; expiresAt?: string } }>(
+      'POST',
+      '/online-payments/onboarding-link',
+    );
+    return { onlinePayments: onlinePaymentsOf(body), ...(body.link?.url ? { link: body.link } : {}) };
+  }
+
+  await pause(400);
+  const { record } = onlinePaymentsContext(session);
+  if (!record.onlinePayments) throw new PartnerApiError('Start online payments first.', 409, 'invalid_state');
+  return { onlinePayments: demoOnlinePaymentsView(record) };
+}
+
+/**
+ * Ask Cashfree where the account stands now (the offers service also re-checks
+ * pending accounts every 15 minutes and on Cashfree's webhook).
+ *
+ * BACKEND: POST /api/partner/online-payments/refresh → { onlinePayments }
+ */
+export async function refreshOnlinePayments(session: PartnerSession): Promise<OnlinePaymentsView> {
+  if (backendEnabled()) return onlinePaymentsOf(await bff<{ onlinePayments?: OnlinePaymentsView }>('POST', '/online-payments/refresh'));
+
+  await pause(400);
+  return demoOnlinePaymentsView(onlinePaymentsContext(session).record);
+}
+
 export interface VenueBookingFilters {
   /** Ignored for cashiers: they only ever see their own outlet. */
   outletId?: string;
@@ -2068,7 +2190,9 @@ export async function getVenueBooking(session: PartnerSession, bookingId: string
  * Act on a booking — one of `booking.actions`. decline and cancel need a
  * reason (the guest sees it); verify_payment says the guest's UPI advance
  * reached the partner's account (and confirms a pending booking); accept
- * takes an automatically declined booking anyway.
+ * takes an automatically declined booking anyway. Online advances are
+ * verified and refunded by the payment gateway: no verify_payment, and
+ * mark_refunded only after an automatic refund failed.
  *
  * BACKEND: POST /api/partner/bookings/:bookingId/actions { action, reason? }
  *   → PartnerVenueBooking | 409 invalid_state (no longer allowed)
@@ -2124,15 +2248,16 @@ export async function actOnVenueBooking(
       delete booking.closedBy;
       delete booking.statusReason;
       // Nothing was asked for when it was declined; now the advance is due.
-      payment.status = payment.mode === 'upi_prepay' && payment.advanceMinor > 0 ? 'due' : 'not_required';
+      payment.status = isAdvanceMode(payment.mode) && payment.advanceMinor > 0 ? 'due' : 'not_required';
       break;
     }
     case 'decline':
     case 'cancel':
       close(input.action === 'decline' ? 'declined' : 'cancelled');
       booking.statusReason = reason;
-      // Money the guest sent comes back; nothing is due any more.
+      // Money the guest sent comes back (online: refunded automatically); nothing is due any more.
       payment.status = paymentAfterEnd(payment.status);
+      startDemoRefund(booking, now);
       break;
     case 'verify_payment':
       payment.status = 'verified';

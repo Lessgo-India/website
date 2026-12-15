@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { useCallback, useEffect, useRef, useState, type ComponentType } from 'react';
 import {
+  AlertTriangle,
   BadgeIndianRupee,
   Ban,
   Bell,
@@ -10,6 +11,7 @@ import {
   CalendarClock,
   CalendarX2,
   CheckCheck,
+  CreditCard,
   IndianRupee,
   Loader2,
   MessageCircleQuestion,
@@ -38,6 +40,8 @@ const KIND_STYLE: Record<PartnerNotificationKind, { icon: ComponentType<{ classN
   booking_advance_due: { icon: IndianRupee, tone: 'bg-warn-tint text-warn' },
   booking_auto_declined: { icon: CalendarX2, tone: 'bg-surface-2 text-ink-muted' },
   booking_payment_reported: { icon: BadgeIndianRupee, tone: 'bg-profile-tint text-profile' },
+  booking_paid: { icon: CreditCard, tone: 'bg-ok-tint text-ok' },
+  booking_refund_failed: { icon: AlertTriangle, tone: 'bg-down-tint text-down' },
   booking_cancelled: { icon: Ban, tone: 'bg-down-tint text-down' },
   query_new: { icon: MessageCircleQuestion, tone: 'bg-vibes-tint text-vibes' },
   query_reply: { icon: MessageSquareReply, tone: 'bg-vibes-tint text-vibes' },

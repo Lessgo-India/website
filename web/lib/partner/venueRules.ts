@@ -13,6 +13,7 @@ import type {
   VenueBookingSetupInput,
   VenueDateOverrideInput,
   VenuePageSuggestion,
+  VenuePaymentMode,
   VenuePayoutInput,
   VenueProfileInput,
   VenuePublishRequirement,
@@ -412,7 +413,7 @@ export function bookingSetupProblems(input: VenueBookingSetupInput): string[] {
     problems.push(`Keep every house rule to 1–${limits.houseRule} characters.`);
   }
 
-  if (payment.mode === 'upi_prepay') {
+  if (isAdvanceMode(payment.mode)) {
     if (payment.advanceType === 'fixed' || payment.advanceType === 'per_person') {
       if (!isWholeBetween(payment.advanceMinor ?? 0, 100, limits.priceMaxMinor)) problems.push('Enter the advance amount.');
     } else if (payment.advanceType === 'percent') {
@@ -424,6 +425,11 @@ export function bookingSetupProblems(input: VenueBookingSetupInput): string[] {
     problems.push('Pick how guests pay.');
   }
   return problems;
+}
+
+/** Modes that collect an advance before the visit: to the partner's UPI ID, or online through Cashfree. */
+export function isAdvanceMode(mode: VenuePaymentMode): boolean {
+  return mode === 'upi_prepay' || mode === 'online_prepay';
 }
 
 // ── Payment details ─────────────────────────────────────────────────────────

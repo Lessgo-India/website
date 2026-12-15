@@ -70,7 +70,7 @@ export function demoAdminVenueOverview(input: {
     },
     outlets: input.outlets.map((outlet) => {
       const setup = record.setups[outlet.id] ?? null;
-      const problems = demoSetupProblems(outlet, setup, profile, record.payout, !!record.hidden);
+      const problems = demoSetupProblems(outlet, setup, profile, record.payout, !!record.hidden, record.onlinePayments?.status === 'active');
       if (setup && !takesBookings) problems.unshift('This partner isn’t taking bookings.');
       return {
         outletId: outlet.id,

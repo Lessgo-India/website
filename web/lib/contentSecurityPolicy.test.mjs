@@ -10,6 +10,9 @@ const ASSET_BUCKET = 'https://lessgo-asset.s3.ap-south-1.amazonaws.com';
 const ADMIN_PAGES = ['/admin', '/admin/reports', '/admin/bugs', '/admin/notifications', '/admin/settings'];
 const ADMIN_PARTNER_PAGES = ['/admin/partners', '/admin/partners/new', '/admin/partners/ptr_brew_bros'];
 const PORTAL_PAGES = ['/partner', '/partner/signup', '/partner/login', '/partner/dashboard', '/partner/campaigns/new', '/partner/redeem'];
+const CHECKOUT_PAGES = ['/pay/venue/vbk_8KQ2M4X7ZP', '/pay/venue/vbk_8KQ2M4X7ZP/done'];
+const CASHFREE =
+  'https://sdk.cashfree.com https://api.cashfree.com https://sandbox.cashfree.com https://payments.cashfree.com https://payments-test.cashfree.com';
 
 /** directive → its sources, for one path. */
 function directives(pathname, options = { nonce: 'bm9uY2U=', development: false }) {
@@ -23,12 +26,12 @@ function directives(pathname, options = { nonce: 'bm9uY2U=', development: false 
   );
 }
 
-test('nonce CSP is limited to the dynamic internal tools', () => {
-  for (const pathname of [...ADMIN_PAGES, ...ADMIN_PARTNER_PAGES, ...PORTAL_PAGES]) {
+test('nonce CSP is limited to the dynamic internal tools and the venue checkout', () => {
+  for (const pathname of [...ADMIN_PAGES, ...ADMIN_PARTNER_PAGES, ...PORTAL_PAGES, ...CHECKOUT_PAGES]) {
     assert.equal(requiresNonceContentSecurityPolicy(pathname), true, pathname);
   }
 
-  for (const pathname of ['/', '/design', '/features', '/administrator', '/partners']) {
+  for (const pathname of ['/', '/design', '/features', '/administrator', '/partners', '/payments', '/pay-later', '/venues/brewbros']) {
     assert.equal(requiresNonceContentSecurityPolicy(pathname), false, pathname);
   }
 });
@@ -86,4 +89,24 @@ test('links between pages with different policies must load a new document', () 
   assert.equal(sameContentSecurityPolicy('/admin/partners/new', '/admin/partners'), true);
   assert.equal(sameContentSecurityPolicy('/admin', '/admin/partners'), false);
   assert.equal(sameContentSecurityPolicy('/admin/partners/ptr_brew_bros', '/admin/settings'), false);
+});
+
+test('the venue checkout may load Cashfree’s SDK and talk to Cashfree, and nothing else gets that', () => {
+  for (const pathname of CHECKOUT_PAGES) {
+    const checkout = directives(pathname);
+    assert.equal(checkout.get('script-src'), "'self' 'nonce-bm9uY2U=' https://sdk.cashfree.com", pathname);
+    assert.equal(checkout.get('connect-src'), `'self' ${CASHFREE}`, pathname);
+    assert.equal(checkout.get('frame-src'), CASHFREE, pathname);
+    assert.equal(checkout.get('form-action'), `'self' ${CASHFREE}`, pathname);
+    assert.equal(checkout.get('img-src'), `'self' data: blob: ${ASSET_BUCKET}`, pathname);
+    assert.equal(checkout.get('frame-ancestors'), "'none'", pathname);
+    assert.equal(checkout.get('object-src'), "'none'", pathname);
+  }
+  assert.equal(
+    directives(CHECKOUT_PAGES[0], { nonce: 'abc', development: true }).get('script-src'),
+    "'self' 'nonce-abc' https://sdk.cashfree.com 'unsafe-eval'",
+  );
+  for (const pathname of [...ADMIN_PAGES, ...ADMIN_PARTNER_PAGES, ...PORTAL_PAGES]) {
+    assert.doesNotMatch(contentSecurityPolicyFor(pathname, { nonce: 'abc', development: false }), /cashfree/, pathname);
+  }
 });

@@ -3,7 +3,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useMemo, useState } from 'react';
-import { CalendarCheck, Clock, Loader2, Phone, Ticket, Users } from 'lucide-react';
+import { AlertTriangle, CalendarCheck, Clock, Loader2, Phone, Ticket, Users } from 'lucide-react';
 import { PARTNER_PORTAL_CONFIG } from '@web/lib/partner/config';
 import { formatDateTime, formatDayLabel, formatInr, formatRelative, formatTimeOfDay } from '@web/lib/partner/format';
 import {
@@ -12,6 +12,7 @@ import {
   listPartnerOutlets,
   listVenueBookings,
 } from '@web/lib/partner/partnerApi';
+import { onlineAdvanceLabel, onlineAdvanceState, type OnlineAdvanceState } from '@web/lib/partner/onlinePayments';
 import { can } from '@web/lib/partner/rules';
 import type {
   PartnerBookingAction,
@@ -28,7 +29,7 @@ import {
   PAYMENT_MODE_DETAILS,
   PAYMENT_STATUS_LABELS,
 } from '@web/lib/partner/venueCatalog';
-import { addDays, BOOKING_SETUP_LIMITS, istDay } from '@web/lib/partner/venueRules';
+import { addDays, BOOKING_SETUP_LIMITS, isAdvanceMode, istDay } from '@web/lib/partner/venueRules';
 import { useSignedInPartner } from './PartnerSessionProvider';
 import {
   Card,
@@ -112,9 +113,28 @@ const PAYMENT_STATUS_SHORT: Record<VenueBookingPayment['status'], string> = {
   refunded: 'Refunded',
 };
 
-/** "Advance due · ₹600", "Pay at venue · ₹1,200", "Free". */
+const ONLINE_TONE: Record<OnlineAdvanceState, string> = {
+  none: 'bg-surface-2 text-ink-muted',
+  due: 'bg-warn-tint text-warn',
+  failed_try: 'bg-warn-tint text-warn',
+  paid: 'bg-ok-tint text-ok',
+  refund_pending: 'bg-profile-tint text-profile',
+  refund_failed: 'bg-down-tint text-down',
+  refunded: 'bg-surface-2 text-ink-muted',
+};
+
+/** "Advance due · ₹600", "Paid online · ₹800", "Pay at venue · ₹1,200", "Free". */
 function paymentSummary(payment: VenueBookingPayment, short: boolean): { label: string; amount?: string; tone: string } {
   if (payment.mode === 'free') return { label: 'Free', tone: PAYMENT_TONE.not_required };
+  if (payment.mode === 'online_prepay') {
+    const state = onlineAdvanceState(payment);
+    return {
+      // A failed refund's instructions get their own note in the booking.
+      label: onlineAdvanceLabel(payment, { detailed: !short && state !== 'refund_failed', formatTime: formatDateTime }),
+      ...(payment.advanceMinor > 0 && state !== 'none' ? { amount: formatInr(payment.advanceMinor) } : {}),
+      tone: ONLINE_TONE[state],
+    };
+  }
   if (payment.mode === 'pay_at_venue') {
     return {
       label: 'Pay at venue',
@@ -204,6 +224,7 @@ export default function VenueBookings({ linkedBookingId = null }: { linkedBookin
   const pending = bookings.filter((booking) => booking.status === 'pending').length;
   const toVerify = bookings.filter((booking) => booking.actions.includes('verify_payment') && booking.payment.status === 'submitted').length;
   const acceptable = bookings.filter((booking) => booking.actions.includes('accept')).length;
+  const refundsByHand = bookings.filter((booking) => onlineRefundFailed(booking.payment) && booking.actions.includes('mark_refunded')).length;
   const showOutlet = !cashier && outletId === 'all' && new Set(bookings.map((booking) => booking.outletId)).size > 1;
   const opened = bookings.find((booking) => booking.id === openId) ?? null;
 
@@ -283,12 +304,13 @@ export default function VenueBookings({ linkedBookingId = null }: { linkedBookin
       <Card
         title={`${RANGE_OPTIONS.find((option) => option.value === preset)?.label ?? 'Bookings'} · ${bookings.length} booking${bookings.length === 1 ? '' : 's'}`}
         action={
-          pending || toVerify || acceptable ? (
+          pending || toVerify || acceptable || refundsByHand ? (
             <p className="text-sm text-ink-muted">
               {[
                 pending ? `${pending} pending` : null,
                 toVerify ? `${toVerify} advance${toVerify === 1 ? '' : 's'} to verify` : null,
                 acceptable ? `${acceptable} auto-declined you can still accept` : null,
+                refundsByHand ? `${refundsByHand} refund${refundsByHand === 1 ? '' : 's'} to make yourself` : null,
               ]
                 .filter(Boolean)
                 .join(' · ')}
@@ -498,10 +520,17 @@ function BookingDialog({
       ? `Check your bank or UPI app for ${amount} with UPI reference ${payment.upiRef} before marking it received.`
       : `The guest hasn’t shared a UPI reference yet. Only mark ${amount} as received if it reached your account.`,
     no_show: 'Mark that nobody from this group came? This can’t be undone.',
-    mark_refunded: `Mark the ${amount} advance as refunded to the guest?`,
+    mark_refunded:
+      payment.mode === 'online_prepay'
+        ? `The automatic refund didn’t go through. Mark the ${amount} advance as refunded only once you’ve paid the guest back yourself.`
+        : `Mark the ${amount} advance as refunded to the guest?`,
   };
   if ((pendingAction === 'decline' || pendingAction === 'cancel') && (payment.status === 'submitted' || payment.status === 'verified')) {
-    confirmText[pendingAction] = `${confirmText[pendingAction]} The ${amount} advance then shows as a refund due.`;
+    confirmText[pendingAction] = `${confirmText[pendingAction]} ${
+      payment.mode === 'online_prepay'
+        ? `The ${amount} online advance is refunded to the guest automatically.`
+        : `The ${amount} advance then shows as a refund due.`
+    }`;
   }
 
   const footer = pendingAction ? (
@@ -626,10 +655,12 @@ function BookingDialog({
               <DetailRow label="Waiting">
                 <span className="inline-flex items-center gap-1.5">
                   <Clock className="h-3.5 w-3.5 text-warn" aria-hidden="true" />
-                  Waits for you
+                  {awaitsOnlineAdvance(booking) ? 'Waits for the guest’s online advance' : 'Waits for you'}
                 </span>
                 <span className="block text-xs text-ink-muted">
-                  It closes automatically once its time has passed
+                  {awaitsOnlineAdvance(booking)
+                    ? 'It’s confirmed as soon as they pay, and closes once its time has passed'
+                    : 'It closes automatically once its time has passed'}
                   {booking.holdExpiresAt ? ` (${formatRelative(booking.holdExpiresAt)})` : ''}.
                 </span>
               </DetailRow>
@@ -662,7 +693,7 @@ function BookingDialog({
           <h3 className="mt-5 text-xs font-semibold uppercase tracking-wide text-ink-muted">Payment</h3>
           <dl className="mt-2 space-y-2 text-sm">
             <DetailRow label="How">{PAYMENT_MODE_DETAILS[payment.mode].label}</DetailRow>
-            {payment.mode === 'upi_prepay' ? (
+            {isAdvanceMode(payment.mode) ? (
               <DetailRow label="Status">
                 <PaymentBadge payment={payment} detailed />
               </DetailRow>
@@ -676,9 +707,23 @@ function BookingDialog({
                 {payment.submittedAt ? <span className="block text-xs text-ink-muted">Shared {formatDateTime(payment.submittedAt)}</span> : null}
               </DetailRow>
             ) : null}
-            {payment.verifiedAt ? <DetailRow label="Received">{formatDateTime(payment.verifiedAt)}</DetailRow> : null}
+            {payment.verifiedAt && payment.mode !== 'online_prepay' ? (
+              <DetailRow label="Received">{formatDateTime(payment.verifiedAt)}</DetailRow>
+            ) : null}
+            {payment.online?.refund ? (
+              <DetailRow label="Refund">
+                {formatInr(payment.online.refund.amountMinor)} to the guest
+                <span className="block text-xs text-ink-muted">Started {formatDateTime(payment.online.refund.requestedAt)}</span>
+              </DetailRow>
+            ) : null}
             {payment.refundedAt ? <DetailRow label="Refunded">{formatDateTime(payment.refundedAt)}</DetailRow> : null}
           </dl>
+          {onlineRefundFailed(payment) ? (
+            <p role="note" className="mt-3 flex gap-2 rounded-md border border-down bg-down-tint px-3 py-2 text-sm text-ink">
+              <AlertTriangle className="mt-0.5 h-4 w-4 flex-none text-down" aria-hidden="true" />
+              {onlineAdvanceLabel(payment, { detailed: true })}.
+            </p>
+          ) : null}
         </section>
       </div>
 
@@ -695,6 +740,16 @@ function BookingDialog({
       {fresh.error && !fresh.data ? <p className="mt-3 text-xs text-ink-muted">Couldn’t refresh this booking: {fresh.error}</p> : null}
     </Dialog>
   );
+}
+
+/** Online advances only: the automatic refund failed and the advance is still owed back. */
+function onlineRefundFailed(payment: VenueBookingPayment): boolean {
+  return payment.mode === 'online_prepay' && onlineAdvanceState(payment) === 'refund_failed';
+}
+
+/** A pending booking that's confirmed by itself once the guest pays online (instant approval). */
+function awaitsOnlineAdvance(booking: Pick<PartnerVenueBooking, 'approval' | 'payment'>): boolean {
+  return booking.payment.mode === 'online_prepay' && booking.payment.status === 'due' && booking.approval === 'instant';
 }
 
 /** How the booking ended up where it is, for the dialog's closing note. */
