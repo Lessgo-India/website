@@ -83,6 +83,16 @@ test('only the partner portal frames OpenStreetMap; eval only in development', (
   );
 });
 
+test('only development shows images from the local blob storage emulator (http)', () => {
+  const development = { nonce: 'abc', development: true };
+  assert.equal(directives('/partner/venue', development).get('img-src'), "'self' data: blob: https: http:");
+  assert.equal(directives('/admin', development).get('img-src'), `'self' data: blob: ${ASSET_BUCKET} http:`);
+  assert.equal(directives('/pay/venue/vbk_1', development).get('img-src'), `'self' data: blob: ${ASSET_BUCKET} http:`);
+  for (const pathname of ['/partner/venue', '/admin', '/admin/partners', '/pay/venue/vbk_1']) {
+    assert.doesNotMatch(directives(pathname).get('img-src'), /http:/, pathname);
+  }
+});
+
 test('links between pages with different policies must load a new document', () => {
   assert.equal(sameContentSecurityPolicy('/admin', '/admin/bugs'), true);
   assert.equal(sameContentSecurityPolicy('/admin/partners', '/admin/partners/ptr_brew_bros'), true);

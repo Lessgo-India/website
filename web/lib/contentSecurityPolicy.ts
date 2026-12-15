@@ -41,11 +41,16 @@ export function contentSecurityPolicyFor(pathname: string, options: { nonce: str
   // https image. The rest of the admin console only shows the asset bucket's.
   const campaignCreatives = partnerPortal || isUnder(pathname, '/admin/partners');
   const scriptHost = partnerPortal ? ` ${TURNSTILE_ORIGIN}` : checkout ? ` ${CASHFREE_SDK_ORIGIN}` : '';
+  // `next dev` (lessgo-local): uploads are served over http by the local blob
+  // storage emulator (Azurite), e.g. http://192.168.1.5:10000/devstoreaccount1/….
+  const localBlobs = options.development ? ' http:' : '';
   return [
     "default-src 'self'",
     `script-src 'self' 'nonce-${options.nonce}'${scriptHost}${options.development ? " 'unsafe-eval'" : ''}`,
     "style-src 'self' 'unsafe-inline'",
-    campaignCreatives ? "img-src 'self' data: blob: https:" : `img-src 'self' data: blob: ${ASSET_BUCKET}`,
+    campaignCreatives
+      ? `img-src 'self' data: blob: https:${localBlobs}`
+      : `img-src 'self' data: blob: ${ASSET_BUCKET}${localBlobs}`,
     "font-src 'self' data:",
     partnerPortal ? `connect-src 'self' ${TURNSTILE_ORIGIN}` : checkout ? `connect-src 'self' ${CASHFREE_ORIGINS}` : "connect-src 'self'",
     "worker-src 'self'",
