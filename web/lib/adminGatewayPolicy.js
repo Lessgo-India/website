@@ -60,6 +60,16 @@ const BOOKING_METHODS = new Set(["lessgo_connect", "adapter"]);
 const PARTNER_PLANS = new Set(["pilot", "standard", "enterprise"]);
 const PARTNER_ROLES = new Set(["owner", "manager", "cashier"]);
 
+// Admin → Flights (web/lib/adminFlightsApi.ts): the gateway's flight keys,
+// Lessgo user ids, app versions, and regions as state codes ("UP") or district
+// ids ("UP-gautam-buddha-nagar", web/lib/partner/indiaGeo.ts).
+const FLIGHT_KEY = /^[a-z][a-z0-9_]{1,63}$/;
+const FLIGHT_USER_ID = /^[A-Za-z0-9_+-]{3,64}$/;
+const APP_VERSION = /^\d+\.\d+\.\d+$/;
+const FLIGHT_PLATFORMS = new Set(["ios", "android", "web"]);
+const FLIGHT_RINGS = ["devs", "team", "beta", "everyone"];
+const FLIGHT_REGION = /^[A-Z]{2}(?:-[a-z0-9]+)*$/;
+
 function hasOnlyParams(params, allowed) {
   const seen = new Set();
   for (const [key, value] of params) {
@@ -128,7 +138,24 @@ export function isAllowedAdminRead(segments, params) {
       );
     }
     if (resource === "partners") return hasOnlyParams(params, new Set());
+    if (resource === "flights") return hasOnlyParams(params, new Set());
     return false;
+  }
+
+  // Admin → Flights: what one user gets (userId required).
+  if (
+    segments.length === 2 &&
+    segments[0] === "flights" &&
+    segments[1] === "check"
+  ) {
+    return (
+      hasOnlyParams(params, new Set(["userId", "appVersion", "platform"])) &&
+      FLIGHT_USER_ID.test(params.get("userId") ?? "") &&
+      (!params.has("appVersion") ||
+        APP_VERSION.test(params.get("appVersion") ?? "")) &&
+      (!params.has("platform") ||
+        FLIGHT_PLATFORMS.has(params.get("platform") ?? ""))
+    );
   }
 
   if (segments.length === 2 && segments[0] === "partners") {
@@ -536,25 +563,58 @@ export function isAllowedAdminPatch(segments) {
   );
 }
 
-/** PUTs: partners/:id/venue/visibility (hide a Partner page from the app, or show it). */
-export function isAllowedAdminPut(segments) {
-  return (
+/**
+ * Admin PUTs, or null:
+ *   partners/:id/venue/visibility   venue-visibility (hide a Partner page from the app, or show it)
+ *   flights/:key                    flight (Admin → Flights)
+ *   flight-rings                    flight-rings (Devs and Team members)
+ */
+function adminPutKind(segments) {
+  if (
     segments.length === 4 &&
     segments[0] === "partners" &&
     PARTNER_ID.test(segments[1]) &&
     segments[2] === "venue" &&
     segments[3] === "visibility"
-  );
+  ) {
+    return "venue-visibility";
+  }
+  // flights/check is the read that checks a user, never a flight.
+  if (
+    segments.length === 2 &&
+    segments[0] === "flights" &&
+    FLIGHT_KEY.test(segments[1]) &&
+    segments[1] !== "check"
+  ) {
+    return "flight";
+  }
+  if (segments.length === 1 && segments[0] === "flight-rings") {
+    return "flight-rings";
+  }
+  return null;
 }
 
-/** { hidden, reason? } — the offers service requires a reason (≥ 5 characters) to hide. */
+export function isAllowedAdminPut(segments) {
+  return adminPutKind(segments) !== null;
+}
+
+/**
+ * venue-visibility: { hidden, reason? } — the offers service requires a reason
+ * (≥ 5 characters) to hide. Flights: see validFlightInput / validFlightRingsInput.
+ */
 export function isValidAdminPutBody(segments, body) {
-  if (!isAllowedAdminPut(segments) || !isPlainObject(body)) return false;
-  return (
-    typeof body.hidden === "boolean" &&
-    hasAllowedExactKeys(body, ["hidden", "reason"]) &&
-    (body.reason === undefined || boundedString(body.reason, 300))
-  );
+  if (!isPlainObject(body)) return false;
+  const kind = adminPutKind(segments);
+  if (kind === "venue-visibility") {
+    return (
+      typeof body.hidden === "boolean" &&
+      hasAllowedExactKeys(body, ["hidden", "reason"]) &&
+      (body.reason === undefined || boundedString(body.reason, 300))
+    );
+  }
+  if (kind === "flight") return validFlightInput(body);
+  if (kind === "flight-rings") return validFlightRingsInput(body);
+  return false;
 }
 
 export function isAllowedAdminDelete(segments) {
@@ -765,6 +825,67 @@ function validReviewDecision(body) {
     decision.decision === "reject" &&
     exactKeys(decision, ["decision", "note"]) &&
     boundedString(decision.note, 2_000)
+  );
+}
+
+// ── Admin → Flights bodies ──────────────────────────────────────────────────
+// Shape only, like the partner bodies: the gateway owns the rules (which rings
+// take regions or a percentage) and answers 409 flights_changed and 422
+// invalid_input itself.
+
+/** AdminFlightInput (PUT flights/:key): { etag, enabled, minAppVersion, rings }. */
+function validFlightInput(body) {
+  return (
+    exactKeys(body, ["etag", "enabled", "minAppVersion", "rings"]) &&
+    validString(body.etag, 1, 256) &&
+    typeof body.enabled === "boolean" &&
+    (body.minAppVersion === null ||
+      (boundedString(body.minAppVersion, 32) &&
+        APP_VERSION.test(body.minAppVersion))) &&
+    isPlainObject(body.rings) &&
+    exactKeys(body.rings, FLIGHT_RINGS) &&
+    FLIGHT_RINGS.every((ring) => validFlightRingRule(body.rings[ring]))
+  );
+}
+
+/** FlightRingRule: { on, regions ([] = everywhere), percent 1–100 }. */
+function validFlightRingRule(rule) {
+  return (
+    isPlainObject(rule) &&
+    exactKeys(rule, ["on", "regions", "percent"]) &&
+    typeof rule.on === "boolean" &&
+    uniqueList(
+      rule.regions,
+      1_000,
+      (region) =>
+        typeof region === "string" &&
+        region.length <= 64 &&
+        FLIGHT_REGION.test(region),
+    ) &&
+    Number.isInteger(rule.percent) &&
+    rule.percent >= 1 &&
+    rule.percent <= 100
+  );
+}
+
+/** AdminFlightRingsInput (PUT flight-rings): { etag, devs, team } as Lessgo user ids. */
+function validFlightRingsInput(body) {
+  const userId = (value) =>
+    typeof value === "string" && FLIGHT_USER_ID.test(value);
+  return (
+    exactKeys(body, ["etag", "devs", "team"]) &&
+    validString(body.etag, 1, 256) &&
+    uniqueList(body.devs, 500, userId) &&
+    uniqueList(body.team, 500, userId)
+  );
+}
+
+function uniqueList(value, maximum, validItem) {
+  return (
+    Array.isArray(value) &&
+    value.length <= maximum &&
+    new Set(value).size === value.length &&
+    value.every(validItem)
   );
 }
 

@@ -14,7 +14,8 @@ The Lessgo website. It does four jobs:
    decides the partner type: in-store, online checkout code or bookings via
    the partner's API — issues their logins (user ID + one-time temporary
    password), approves online integrations for production ("go-live"), and
-   reviews their campaigns before they reach the app.
+   reviews their campaigns before they reach the app. Its **Flights** section
+   (`/admin/flights`, below) rolls app features out by ring and region.
 5. **Design system** — the public `/design` catalogue documents the native
    app's brand, color palettes, typography, iconography, components, layout,
    motion and voice. A host rewrite serves the same page at
@@ -545,6 +546,45 @@ Dummy mode applies the same rules to the demo data: Brew Bros' Indiranagar and
 HSR outlets have counter-staff logins, so their removal points to Team, while
 Whitefield can go (its online advances are refunded); removing Strike Zone's
 Lower Parel outlet leaves UPI advances to refund.
+
+## 🛫 Admin → Flights
+
+`/admin/flights` rolls features out by ring and region. The gateway evaluates
+flights from a Firebase Remote Config server template per environment (local:
+a JSON template file) and publishes the changes made here to it. The page
+shows the environment (production in red), the template's source and version,
+and the last change and who made it, with a link to the Firebase console.
+
+- **Rings**: Devs and Team are lists of Lessgo user ids (a phone number such as
+  `+91 90000 00010` becomes its id); everyone else is Beta on staging and
+  Everyone on production. **Save** → `PUT /admin/flight-rings { etag, devs, team }`.
+- **A card per flight**: a kill switch (off = off for everyone; the ring
+  settings are kept), On/Off per ring, regions for Beta and Everyone (states
+  and districts from the partner portal's India geo data; none = everywhere),
+  a share of Everyone (1–100%, sticky per user) and a minimum app version,
+  with a line saying in plain words what the card does. **Save** (only once
+  something changed) → `PUT /admin/flights/:key { etag, enabled,
+  minAppVersion, rings }`; **Reset** discards the changes.
+- **Set in the Firebase console**: when the template has its own `<key>`
+  parameter (`controlledBy: "console"`), that parameter decides the flight.
+  The card lists its rules read-only and only the kill switch can change (it
+  beats the console); remove the parameter in the console to manage the
+  flight here.
+- **Check a user**: a phone number or user id, with an optional app version
+  and platform → their ring, home region and flights (`GET
+  /admin/flights/check?userId&appVersion&platform`).
+
+Every save sends the view's `etag`, and in production asks for confirmation
+first. When someone else published meanwhile (409 `flights_changed`) the page
+reloads and says so; unsaved changes on other cards are kept unless someone
+changed the same flight, which its card then points out. 422 `invalid_input`
+and 503 `flights_unavailable` show the gateway's message, and when the gateway
+has nowhere to publish (`writable: false`) the page is read-only and says why.
+The admin BFF allowlists exactly these routes and checks both bodies' shape
+([`web/lib/adminGatewayPolicy.js`](web/lib/adminGatewayPolicy.js)); the gateway
+records the admin (`x-admin-user`) with each change. Flights has no dummy
+mode. `npm run test:admin-policy` covers the allowlist and the page's rules
+([`web/lib/adminFlightsView.ts`](web/lib/adminFlightsView.ts)).
 
 ## 📂 Project structure
 
