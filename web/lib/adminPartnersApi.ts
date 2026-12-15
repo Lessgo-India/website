@@ -16,10 +16,12 @@
  *
  * The admin BFF allowlists exactly these (web/lib/adminGatewayPolicy.js, with
  * shape checks on every body):
- *   GET   partners, partners/:id, partner-handles/:handle
+ *   GET   partners, partners/:id, partner-handles/:handle,
+ *         partners/:id/venue?days, venues/stats?days
  *   POST  partners, partners/logo (multipart), partners/:id/logins,
  *         partners/:id/logins/:userId/reset-password, campaigns/:id/review,
  *         partners/:id/integrations/:channel/{approve (no body), rollback}
+ *   PUT   partners/:id/venue/visibility
  *   PATCH partners/:id, partners/:id/logins/:userId, partners/:id/channels
  *
  * Set NEXT_PUBLIC_PARTNER_PORTAL_BACKEND=true to use the implemented gateway
@@ -48,6 +50,8 @@ import {
   type DemoState,
 } from './partner/demoStore';
 import { dummyVouchers } from './partner/dummyData';
+import { demoAdminVenueOverview, demoAdminVenueStats, demoPageExists } from './partner/dummyVenueAdmin';
+import { demoVenueRecordFor } from './partner/dummyVenues';
 import {
   baseUserId,
   generateTemporaryPassword,
@@ -64,6 +68,9 @@ import {
 import type {
   AdminGoLiveRequest,
   AdminPartnerBadge,
+  AdminVenueOverview,
+  AdminVenueStats,
+  AdminVenueVisibilityInput,
   AdminPartnerDetail,
   AdminPartnerSummary,
   AdminPartnersOverview,
@@ -900,4 +907,108 @@ export async function resetPartnersDemo(): Promise<void> {
   if (backendEnabled()) return;
   resetDemoStore();
   await pause(150);
+}
+
+// ── Partner pages & venue bookings ──────────────────────────────────────────
+
+/** Days of booking stats in the admin views (the offers service allows 1–365). */
+export const VENUE_STATS_WINDOWS = [7, 30, 90] as const;
+
+/**
+ * A partner's Partner page (published, hidden, what's missing), each outlet's
+ * booking setup and why guests can't book it, and booking stats for the last
+ * `days`.
+ *
+ * BACKEND: GET /admin/partners/:id/venue?days → AdminVenueOverview
+ */
+export async function getAdminVenueOverview(partnerId: string, days = 30): Promise<AdminVenueOverview> {
+  if (backendEnabled()) {
+    return adminRequest<AdminVenueOverview>(`/gateway/partners/${encodeURIComponent(partnerId)}/venue?days=${days}`);
+  }
+
+  await pause(250);
+  const state = store();
+  const account = partnerOr404(state, partnerId);
+  const now = Date.now();
+  const { record, changed } = demoVenueRecordFor(state, account, now);
+  if (changed) persist(state);
+  return structuredClone(
+    demoAdminVenueOverview({
+      account,
+      outlets: state.outlets.filter((outlet) => outlet.partnerId === partnerId),
+      record,
+      days,
+      now,
+    }),
+  );
+}
+
+/**
+ * Hide a Partner page from the app (moderation: not listed, no bookings,
+ * questions or event venues; the partner sees the reason and can still edit
+ * it) or show it again.
+ *
+ * BACKEND: PUT /admin/partners/:id/venue/visibility { hidden, reason? }
+ *   → AdminVenueOverview | 422 (hiding without a reason of 5+ characters, or
+ *   a partner without a page).
+ */
+export async function setAdminVenueVisibility(
+  partnerId: string,
+  input: AdminVenueVisibilityInput,
+  { actor }: AdminActor,
+): Promise<AdminVenueOverview> {
+  if (backendEnabled()) {
+    return adminRequest<AdminVenueOverview>(`/gateway/partners/${encodeURIComponent(partnerId)}/venue/visibility`, {
+      method: 'PUT',
+      body: input,
+    });
+  }
+
+  await pause(350);
+  const reason = (input.reason ?? '').trim();
+  if (input.hidden && reason.length < 5) throw new ApiError('Tell the partner why their page is hidden.', 422);
+  const state = store();
+  const account = partnerOr404(state, partnerId);
+  const now = Date.now();
+  const { record } = demoVenueRecordFor(state, account, now);
+  if (!demoPageExists(record)) throw new ApiError('This partner hasn’t made a Partner page.', 422);
+  if (input.hidden) {
+    record.hidden = { at: new Date(now).toISOString(), by: actor, reason: reason.slice(0, 300) };
+    recordAudit(state, { partnerId, actor, action: 'venue.hidden', detail: `Lessgo hid the Partner page: ${reason}` });
+  } else {
+    delete record.hidden;
+    recordAudit(state, { partnerId, actor, action: 'venue.unhidden', detail: 'Lessgo showed the Partner page again.' });
+  }
+  persist(state);
+  return structuredClone(
+    demoAdminVenueOverview({
+      account,
+      outlets: state.outlets.filter((outlet) => outlet.partnerId === partnerId),
+      record,
+      days: 30,
+      now,
+    }),
+  );
+}
+
+/**
+ * Partner pages, outlets taking bookings, bookings by status and the top
+ * partners across Lessgo, for the last `days`.
+ *
+ * BACKEND: GET /admin/venues/stats?days → AdminVenueStats
+ */
+export async function getAdminVenueStats(days = 30): Promise<AdminVenueStats> {
+  if (backendEnabled()) return adminRequest<AdminVenueStats>(`/gateway/venues/stats?days=${days}`);
+
+  await pause(250);
+  const state = store();
+  const now = Date.now();
+  let changed = false;
+  const partners = state.partners.map((account) => {
+    const result = demoVenueRecordFor(state, account, now);
+    changed ||= result.changed;
+    return { account, record: result.record };
+  });
+  if (changed) persist(state);
+  return demoAdminVenueStats({ partners, days, now });
 }

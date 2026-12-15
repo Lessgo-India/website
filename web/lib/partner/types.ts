@@ -461,7 +461,9 @@ export interface PartnerAuditEntry {
     | 'integration.go_live_requested'
     | 'integration.approved'
     | 'integration.rolled_back'
-    | 'integration.credentials_rotated';
+    | 'integration.credentials_rotated'
+    | 'venue.hidden'
+    | 'venue.unhidden';
   detail: string;
 }
 

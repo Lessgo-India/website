@@ -24,9 +24,10 @@ The Lessgo website. It does four jobs:
    Vibes tray (State/District, age and gender targeting). In-store partners
    redeem guests' vouchers at the counter; online partners (shops,
    ticketing/travel platforms) see their orders or bookings and connect their
-   checkout or booking API under Integrations. Every partner edits a public
-   Partner page and answers groups' queries; in-store partners also take
-   Lessgo-hosted venue bookings per outlet. New bookings and questions show
+   checkout or booking API under Integrations. Every partner edits a Partner
+   page (shown in the app and on the website at `/venues/<handle>`) and
+   answers groups' queries; in-store partners also take Lessgo-hosted venue
+   bookings per outlet and see booking insights. New bookings and questions show
    up under a bell and, once turned on, as device (PWA) notifications. Demo
    logins are listed on
    `/partner/login`, and logins issued from Admin → Partners work there in the
@@ -326,6 +327,7 @@ allowlist and the admin/portal Content-Security-Policy.
 | --- | --- | --- |
 | `/partner/page` — public page editor with a live phone preview | owners, managers | `venue-profile` (GET/PUT), `venue-profile/publish`, `media` |
 | `/partner/venue-bookings` — bookings (with the guest's phone) and their actions | owners, managers; cashiers see their outlet | `bookings`, `bookings/:id`, `bookings/:id/actions` |
+| `/partner/venue-bookings/insights` — bookings, guests, requests answered, auto-declines, questions and advances for 7–180 days; daily bookings, popular times (IST weekday × hour), top units and outlets | owners, managers | `venue-analytics?days&outletId` |
 | `/partner/venue-bookings/setup` — one booking type per outlet, how new bookings are handled, dates, availability preview; payment details for owners | owners, managers | `booking-setup` (+ `/:outletId`, `/dates`, `/availability`), `payout` |
 | `/partner/queries` — inbox and replies | owners, managers | `queries`, `queries/:id`, `queries/:id/messages` |
 
@@ -346,6 +348,44 @@ show an “Auto-declined” badge and offer “Accept anyway” while the slot i
 (`409 slot_unavailable` otherwise, shown as the server's message). In dummy mode the
 bookings are re-made for the current day each day, and uploads stay in the
 browser (images shrunk to data URLs, PDFs as object URLs for that tab).
+Insights are worked out with the offers service's rules
+([`web/lib/partner/venueAnalytics.ts`](web/lib/partner/venueAnalytics.ts))
+from the demo bookings and questions.
+
+A published page links to its public web page (below). When Lessgo hides a
+page from the app (`hiddenByLessgo` on `venue-profile`), the Partner page shows
+why and who to contact, the page stays editable, and every outlet's setup lists
+it as the reason guests can't book.
+
+**Admin → Partners** shows each partner's **Partner page & bookings**: page
+status (live, draft, hidden by Lessgo with who, when and why), what's missing
+to publish, a link to the public page, every outlet's booking type, on/off,
+approval and blockers, and the window's stats (bookings by status,
+auto-declined, guests, upcoming, advances received and to refund, questions by
+status) — `GET /admin/partners/:id/venue?days`. **Hide from the app** (a reason
+of 5+ characters, which the partner sees) and **Show again** call `PUT
+/admin/partners/:id/venue/visibility { hidden, reason? }`; the directory has
+the totals across partners (`GET /admin/venues/stats?days`: pages live,
+drafts and hidden, outlets taking bookings, bookings by status, the most
+booked partners). The admin BFF allowlists those paths (`?days` 1–365; the
+PUT's body is checked by shape), and dummy mode computes the same views from
+the demo store.
+
+### Public Partner pages
+
+`/venues/<handle>` is a partner's page on the website, server-rendered from
+`GET {NEXT_PUBLIC_BACKEND_API}/public/venues/:handle` (the gateway's
+`/public/venues*`, no sign-in): cover, logo, venue type, open now, about,
+photos, menus, hours, outlets with directions and whether they take bookings,
+contacts, amenities, price and live offers, with an app download section. It
+sets OG/Twitter cards from the cover (or logo), a canonical URL, `index,
+follow`, and JSON-LD (a `LocalBusiness` per outlet with address, pin, phone
+and opening hours, plus breadcrumbs). Unknown, unpublished, hidden or
+suspended pages are a 404; a backend outage is an error, not a 404.
+`/venues` lists every live page by name (`GET /public/venues`), and the sitemap
+adds each page with its `updatedAt` (it still renders when the backend is
+unreachable). Images load straight from the partner media storage, as these
+marketing pages sit outside the portal's Content-Security-Policy.
 
 ### Notifications
 

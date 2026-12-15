@@ -2,9 +2,10 @@
  * Partner venues ("Partner page") and Lessgo-hosted venue bookings — the
  * portal's API contracts (camelCase JSON), re-exported from types.ts.
  *
- * Mirrors the portal shapes of backend-offers-service
- * src/common/types.venues.ts (the app-only shapes stay there and in
- * lessgo-react-native types/venues.ts) — keep the names and fields in sync.
+ * Mirrors the portal, admin-console and public-page shapes of
+ * backend-offers-service src/common/types.venues.ts (the app-only directory
+ * shapes stay there and in lessgo-react-native types/venues.ts) — keep the
+ * names and fields in sync.
  *
  * A venue is a partner OUTLET; the Partner page is the brand-level profile.
  * Venues are in India: days are IST calendar days ("YYYY-MM-DD"), times of day
@@ -185,6 +186,8 @@ export interface VenueProfileView {
   profile: VenueProfile;
   regions: VenueRegion[];
   completeness: VenueCompleteness;
+  /** Lessgo hid the page from the app (it stays editable). */
+  hiddenByLessgo?: { at: string; reason: string };
 }
 
 // ── Booking setup (per outlet) ──────────────────────────────────────────────
@@ -582,4 +585,211 @@ interface VenueQueryBase {
 /** The partner's view (GET /api/partner/queries…). */
 export interface PartnerVenueQuery extends VenueQueryBase {
   holderDisplayName: string;
+}
+
+// ── Public Partner page (lessgo.in/venues/:handle) ──────────────────────────
+
+/** What guests see of an outlet's booking setup. */
+export interface VenuePublicBookingSetup {
+  type: VenueBookingType;
+  units: Omit<VenueBookingUnit, 'count'>[];
+  slotMinutes: number;
+  sessions: VenueSession[];
+  dayCheckIn: string;
+  dayCheckOut: string;
+  rules: VenueBookingRules;
+  payment: VenuePaymentSetup;
+}
+
+export interface VenueOutletCard {
+  outletId: string;
+  name: string;
+  address: string;
+  districtId: string;
+  /** [latitude, longitude]. */
+  coordinates: [number, number];
+  bookable: boolean;
+  booking?: VenuePublicBookingSetup;
+}
+
+/** A live offer of the partner the caller can open in the offer viewer. */
+export interface VenuePageOffer {
+  campaignId: string;
+  headline: string;
+  /** "₹200 OFF". */
+  label: string;
+  channel: 'in_store' | 'online_code' | 'api_booking';
+}
+
+/** GET /api/offers/venues/partners/:partnerId (the app's Partner page). */
+export interface VenuePage {
+  partnerId: string;
+  /** The partner's handle: the public page is lessgo.in/venues/:handle. */
+  handle: string;
+  brandName: string;
+  logoUrl?: string;
+  logoEmoji: string;
+  brandColor: string;
+  venueType: VenueType;
+  venueTypeLabel: string;
+  tagline: string;
+  about: string;
+  coverUrl?: string;
+  galleryUrls: string[];
+  brochures: VenueBrochure[];
+  workingHours: WorkingHours;
+  hoursNote: string;
+  /** Absent when the page has no working hours. */
+  openNow?: boolean;
+  regions: VenueRegion[];
+  contacts: VenueContacts;
+  amenities: VenueAmenity[];
+  priceLevel?: VenuePriceLevel;
+  costForTwoMinor?: number;
+  outlets: VenueOutletCard[];
+  offers: VenuePageOffer[];
+}
+
+/**
+ * GET /api/public/venues/:handle (gateway /public/venues/:handle, no
+ * sign-in) — the public web page at lessgo.in/venues/:handle. Offers are the
+ * partner's live offers anyone can claim in the app.
+ */
+export type PublicVenuePage = VenuePage;
+
+/** GET /api/public/venues — every live Partner page (sitemap, venue index). */
+export interface PublicVenueListItem {
+  handle: string;
+  brandName: string;
+  venueTypeLabel: string;
+  updatedAt: string;
+}
+
+// ── Partner analytics (portal) ──────────────────────────────────────────────
+
+/**
+ * GET /api/partner/venue-analytics?days&outletId (owners and managers) — the
+ * bookings and questions received in the window, in IST.
+ */
+export interface VenueAnalytics {
+  days: number;
+  /** IST "YYYY-MM-DD", first and last day of the window. */
+  from: string;
+  to: string;
+  outletId?: string;
+  bookings: VenueBookingCounts & {
+    /** Average people per booking (0 without bookings). */
+    averageParty: number;
+  };
+  /** Bookings that waited for your answer ("Ask me"). */
+  requests: {
+    accepted: number;
+    declined: number;
+    /** Expired before you answered. */
+    unanswered: number;
+    /** Median minutes from the request to your answer (absent without any). */
+    medianMinutesToAnswer?: number;
+  };
+  /** Every day of the window, oldest first. */
+  daily: { date: string; bookings: number; guests: number }[];
+  /** When groups want to come: bookings by IST weekday (mon…sun) and hour. */
+  popularTimes: { weekday: WeekdayKey; hour: number; bookings: number }[];
+  units: { unitName: string; bookings: number }[];
+  outlets: { outletId: string; outletName: string; bookings: number }[];
+  /** Advances on these bookings, paid straight to you. */
+  advances: {
+    receivedMinor: number;
+    refundDueMinor: number;
+    refundedMinor: number;
+  };
+  queries: {
+    received: number;
+    answered: number;
+    /** Median minutes to your first reply (absent without any). */
+    medianMinutesToReply?: number;
+  };
+}
+
+// ── Admin console (/api/admin, gateway AdminGuard routes) ───────────────────
+
+/** Lessgo hid a Partner page (moderation): not listed or bookable in the app. */
+export interface VenueHiddenByLessgo {
+  at: string;
+  /** The admin who hid it. */
+  by: string;
+  reason: string;
+}
+
+export interface VenueBookingCounts {
+  total: number;
+  byStatus: Record<VenueBookingStatus, number>;
+  /** Declined automatically on arrival (also counted as declined). */
+  autoDeclined: number;
+  /** People in the bookings. */
+  guests: number;
+}
+
+export interface AdminVenueOutlet {
+  outletId: string;
+  name: string;
+  districtId: string;
+  active: boolean;
+  booking: {
+    configured: boolean;
+    type?: VenueBookingType;
+    enabled: boolean;
+    approval?: VenueApproval;
+    /** Why guests can't book it now (empty = bookable). */
+    problems: string[];
+  };
+  /** Bookings received in the stats window. */
+  bookings: number;
+}
+
+/** GET /api/admin/partners/:partnerId/venue. */
+export interface AdminVenueOverview {
+  partnerId: string;
+  brandName: string;
+  page: {
+    /** The partner saved a Partner page. */
+    exists: boolean;
+    published: boolean;
+    hidden?: VenueHiddenByLessgo;
+    venueType?: VenueType;
+    venueTypeLabel?: string;
+    completeness: VenueCompleteness;
+    updatedAt?: string;
+  };
+  outlets: AdminVenueOutlet[];
+  stats: {
+    days: number;
+    /** Bookings received since (ISO). */
+    from: string;
+    bookings: VenueBookingCounts;
+    /** Pending or confirmed bookings still ahead. */
+    upcoming: number;
+    /** Advances marked received (paid to the partner directly). */
+    advanceVerifiedMinor: number;
+    /** Advances the partner still has to refund. */
+    refundDueMinor: number;
+    queries: Record<VenueQueryStatus, number>;
+  };
+}
+
+/** PUT /api/admin/partners/:partnerId/venue/visibility. */
+export interface AdminVenueVisibilityInput {
+  hidden: boolean;
+  /** Required when hiding (shown to the partner). */
+  reason?: string;
+}
+
+/** GET /api/admin/venues/stats?days. */
+export interface AdminVenueStats {
+  days: number;
+  from: string;
+  pages: { published: number; hidden: number; drafts: number };
+  outlets: { bookingsOn: number };
+  bookings: VenueBookingCounts;
+  queries: { open: number };
+  topPartners: { partnerId: string; brandName: string; bookings: number }[];
 }

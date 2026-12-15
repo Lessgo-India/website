@@ -51,6 +51,7 @@ import type {
 import CampaignReviewCard from './CampaignReviewCard';
 import CredentialReveal from './CredentialReveal';
 import PartnerChannelsCard from './PartnerChannelsCard';
+import { PartnerVenueCard } from './PartnerVenueAdmin';
 import {
   adminCard,
   adminDangerButton,
@@ -243,6 +244,17 @@ export default function PartnerAdminDetail({ partnerId }: { partnerId: string })
             )}
           </section>
           ) : null}
+
+          <PartnerVenueCard
+            partnerId={partner.id}
+            handle={partner.handle}
+            brandName={partner.brandName}
+            actor={actor}
+            onChanged={(message) => {
+              setNotice(message);
+              query.reload();
+            }}
+          />
         </div>
 
         <aside className="space-y-6">
@@ -757,6 +769,8 @@ const ACTION_LABEL: Record<PartnerAuditEntry['action'], string> = {
   'integration.approved': 'Go-live approved',
   'integration.rolled_back': 'Integration sent back',
   'integration.credentials_rotated': 'Credentials rotated',
+  'venue.hidden': 'Partner page hidden',
+  'venue.unhidden': 'Partner page shown again',
 };
 
 function ActivityList({ entries }: { entries: PartnerAuditEntry[] }) {
@@ -768,7 +782,8 @@ function ActivityList({ entries }: { entries: PartnerAuditEntry[] }) {
           <p className="text-xs text-ink-muted" title={formatDateTime(entry.at)}>
             {formatRelative(entry.at)} · {entry.actor}
           </p>
-          <p className="text-sm font-semibold text-ink">{ACTION_LABEL[entry.action]}</p>
+          {/* The offers service logs more kinds than the demo knows (bookings, alerts): show those as sent. */}
+          <p className="text-sm font-semibold text-ink">{ACTION_LABEL[entry.action] ?? entry.action}</p>
           <p className="text-xs text-ink-muted">{entry.detail}</p>
         </li>
       ))}

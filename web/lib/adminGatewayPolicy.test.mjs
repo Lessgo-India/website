@@ -4,6 +4,7 @@ import {
   isAllowedAdminDelete,
   isAllowedAdminPatch,
   isAllowedAdminPost,
+  isAllowedAdminPut,
   isAllowedAdminRead,
   isAdminPartnerLogoUpload,
   isBodylessAdminPost,
@@ -13,6 +14,7 @@ import {
   isValidAdminPatchBody,
   isValidAdminReportPatchBody,
   isValidAdminPostBody,
+  isValidAdminPutBody,
 } from "./adminGatewayPolicy.js";
 
 const id = "66aa11bb22cc33dd44ee55ff";
@@ -484,6 +486,55 @@ test("validates partner POST bodies by shape, leaving business rules to the offe
     isValidAdminPostBody(rejection, { reason: "Not a fit", status: "rejected" }),
     false,
   );
+});
+
+test("allows Partner page overviews and venue stats with a ?days window", () => {
+  const none = new URLSearchParams();
+  const days = (value) => new URLSearchParams({ days: value });
+  assert.equal(isAllowedAdminRead(["partners", partnerId, "venue"], none), true);
+  assert.equal(isAllowedAdminRead(["partners", partnerId, "venue"], days("30")), true);
+  assert.equal(isAllowedAdminRead(["venues", "stats"], days("365")), true);
+  assert.equal(isAllowedAdminRead(["venues", "stats"], none), true);
+  for (const bad of ["0", "366", "7.5", "-1", "30d", ""]) {
+    assert.equal(isAllowedAdminRead(["venues", "stats"], days(bad)), false, bad);
+    assert.equal(isAllowedAdminRead(["partners", partnerId, "venue"], days(bad)), false, bad);
+  }
+  assert.equal(isAllowedAdminRead(["venues", "stats"], new URLSearchParams("days=7&days=30")), false);
+  assert.equal(isAllowedAdminRead(["partners", partnerId, "venue"], new URLSearchParams({ outletId: "out_1" })), false);
+  assert.equal(isAllowedAdminRead(["partners", "brew_bros", "venue"], none), false);
+  assert.equal(isAllowedAdminRead(["partners", partnerId, "venue", "visibility"], none), false);
+  assert.equal(isAllowedAdminRead(["venues"], none), false);
+  assert.equal(isAllowedAdminRead(["venues", "brewbros"], none), false);
+});
+
+test("allows only the Partner page visibility PUT, with { hidden, reason? }", () => {
+  const visibility = ["partners", partnerId, "venue", "visibility"];
+  assert.equal(isAllowedAdminPut(visibility), true);
+  for (const segments of [
+    ["partners", partnerId, "venue"],
+    ["partners", "66aa11bb22cc33dd44ee55ff", "venue", "visibility"],
+    ["partners", partnerId, "venue", "visibility", "x"],
+    ["partners", partnerId],
+    ["venues", "stats"],
+  ]) {
+    assert.equal(isAllowedAdminPut(segments), false, segments.join("/"));
+  }
+
+  assert.equal(isValidAdminPutBody(visibility, { hidden: true, reason: "Misleading photos" }), true);
+  assert.equal(isValidAdminPutBody(visibility, { hidden: false }), true);
+  // The offers service, not the BFF, insists on a reason when hiding.
+  assert.equal(isValidAdminPutBody(visibility, { hidden: true }), true);
+  assert.equal(isValidAdminPutBody(visibility, { hidden: "true", reason: "x" }), false);
+  assert.equal(isValidAdminPutBody(visibility, { reason: "Misleading photos" }), false);
+  assert.equal(isValidAdminPutBody(visibility, { hidden: true, reason: 5 }), false);
+  assert.equal(isValidAdminPutBody(visibility, { hidden: true, reason: "x".repeat(301) }), false);
+  assert.equal(isValidAdminPutBody(visibility, { hidden: true, reason: "ok", by: "someone" }), false);
+  assert.equal(isValidAdminPutBody(visibility, null), false);
+  assert.equal(isValidAdminPutBody(["partners", partnerId], { hidden: true }), false);
+  // No other verb reaches it.
+  assert.equal(isAllowedAdminPatch(visibility), false);
+  assert.equal(isAllowedAdminPost(visibility), false);
+  assert.equal(isAllowedAdminDelete(visibility), false);
 });
 
 test("allows exactly the partner PATCHes with their bodies", () => {

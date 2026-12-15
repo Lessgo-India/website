@@ -15,6 +15,7 @@ import { PLAN_DETAILS } from '@web/lib/partner/onboarding';
 import type { AdminGoLiveRequest, AdminPartnerSummary, PartnerStatus, RedemptionChannel } from '@web/lib/partner/types';
 import CampaignReviewCard from './CampaignReviewCard';
 import PartnerApplicationReviewCard from './PartnerApplicationReviewCard';
+import { VenueStatsCard } from './PartnerVenueAdmin';
 import { adminCard, adminInput, adminPrimaryButton, adminSecondaryButton, PartnerStatusBadge, SectionHeading } from './partnerAdminUi';
 
 const FILTERS: { value: 'all' | PartnerStatus; label: string }[] = [
@@ -126,6 +127,8 @@ export default function PartnersDirectory() {
           </div>
         )}
       </section>
+
+      <VenueStatsCard />
 
       <section aria-labelledby="partners-heading">
         <SectionHeading

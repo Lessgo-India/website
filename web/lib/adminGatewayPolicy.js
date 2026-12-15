@@ -137,6 +137,20 @@ export function isAllowedAdminRead(segments, params) {
   if (segments.length === 2 && segments[0] === "partner-handles") {
     return PARTNER_HANDLE.test(segments[1]) && hasOnlyParams(params, new Set());
   }
+  // Partner pages & venue bookings: one partner's overview, or stats across
+  // partners, for the last ?days (1–365).
+  if (
+    (segments.length === 3 &&
+      segments[0] === "partners" &&
+      PARTNER_ID.test(segments[1]) &&
+      segments[2] === "venue") ||
+    (segments.length === 2 && segments[0] === "venues" && segments[1] === "stats")
+  ) {
+    return (
+      hasOnlyParams(params, new Set(["days"])) &&
+      (!params.has("days") || integerInRange(params.get("days") ?? "", 1, 365))
+    );
+  }
 
   if (segments[0] === "notifications") {
     if (
@@ -519,6 +533,27 @@ export function isAllowedAdminPatch(segments) {
     segments.length === 2 &&
     segments[0] === "bugs" &&
     OBJECT_ID.test(segments[1])
+  );
+}
+
+/** PUTs: partners/:id/venue/visibility (hide a Partner page from the app, or show it). */
+export function isAllowedAdminPut(segments) {
+  return (
+    segments.length === 4 &&
+    segments[0] === "partners" &&
+    PARTNER_ID.test(segments[1]) &&
+    segments[2] === "venue" &&
+    segments[3] === "visibility"
+  );
+}
+
+/** { hidden, reason? } — the offers service requires a reason (≥ 5 characters) to hide. */
+export function isValidAdminPutBody(segments, body) {
+  if (!isAllowedAdminPut(segments) || !isPlainObject(body)) return false;
+  return (
+    typeof body.hidden === "boolean" &&
+    hasAllowedExactKeys(body, ["hidden", "reason"]) &&
+    (body.reason === undefined || boundedString(body.reason, 300))
   );
 }
 

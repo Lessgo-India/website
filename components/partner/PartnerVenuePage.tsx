@@ -6,6 +6,8 @@ import {
   CheckCircle2,
   Circle,
   Copy,
+  ExternalLink,
+  EyeOff,
   FileText,
   ImageIcon,
   ImagePlus,
@@ -16,6 +18,7 @@ import {
   Trash2,
   XCircle,
 } from 'lucide-react';
+import { PARTNER_PAGES_EMAIL, publicVenueUrl } from '@web/lib/partner/config';
 import { formatDate, formatRelative } from '@web/lib/partner/format';
 import {
   conflictingBookingRefs,
@@ -206,10 +209,34 @@ export default function PartnerVenuePage() {
         </div>
       ) : null}
       {!query.data && query.loading ? <LoadingBlock /> : null}
+      {query.data?.hiddenByLessgo ? <HiddenByLessgo hidden={query.data.hiddenByLessgo} /> : null}
       {query.data ? (
         <VenuePageEditor key={session.partner.id} view={query.data} onView={(view) => query.setData(() => view)} />
       ) : null}
     </>
+  );
+}
+
+/** Lessgo's moderation: the page is out of the app until Lessgo shows it again. */
+function HiddenByLessgo({ hidden }: { hidden: NonNullable<VenueProfileView['hiddenByLessgo']> }) {
+  const reason = hidden.reason.trim();
+  return (
+    <div className="mb-6 flex items-start gap-3 rounded-lg border border-down bg-down-tint px-4 py-3 text-sm text-ink">
+      <EyeOff className="mt-0.5 h-4 w-4 flex-none text-down" aria-hidden="true" />
+      <div className="min-w-0">
+        <p className="font-semibold">
+          Lessgo has hidden your page from the app{reason ? `: ${reason}` : '.'}
+        </p>
+        <p className="mt-1 text-ink-muted">
+          Hidden {formatRelative(hidden.at)}. Groups can’t find it, book or ask questions until Lessgo shows it again. You can
+          keep editing it — contact{' '}
+          <a href={`mailto:${PARTNER_PAGES_EMAIL}`} className="font-semibold text-ink underline-offset-2 hover:underline">
+            {PARTNER_PAGES_EMAIL}
+          </a>
+          .
+        </p>
+      </div>
+    </div>
   );
 }
 
@@ -1093,10 +1120,24 @@ function PublishCard({
             Show in the Lessgo app
           </p>
           <p className="mt-0.5 text-xs text-ink-muted">
-            {profile.published
-              ? `Published${profile.publishedAt ? ` since ${formatDate(profile.publishedAt)}` : ''}.`
-              : 'Not published — only your team can see this page.'}
+            {!profile.published
+              ? 'Not published — only your team can see this page.'
+              : view.hiddenByLessgo
+                ? 'Published, but Lessgo has hidden it from the app.'
+                : `Published${profile.publishedAt ? ` since ${formatDate(profile.publishedAt)}` : ''}.`}
           </p>
+          {profile.published && !view.hiddenByLessgo ? (
+            <a
+              href={publicVenueUrl(session.partner.handle)}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="mt-2 inline-flex items-center gap-1.5 text-sm font-semibold text-profile hover:underline"
+            >
+              <ExternalLink className="h-4 w-4" aria-hidden="true" />
+              View public page
+              <span className="sr-only"> (opens in a new tab)</span>
+            </a>
+          ) : null}
         </div>
         <Switch
           checked={profile.published}

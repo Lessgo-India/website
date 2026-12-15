@@ -12,20 +12,30 @@ import { WINDOW_OPTIONS, type WindowDays } from '@web/lib/adminFormat';
  * Implemented as a real radiogroup with a roving tabstop, so the selected state
  * is exposed to assistive tech instead of being implied by a background colour.
  */
-export default function WindowPicker({
+export interface WindowOption<T extends number> {
+  readonly days: T;
+  readonly label: string;
+  readonly description: string;
+}
+
+export default function WindowPicker<T extends number = WindowDays>({
   value,
   onChange,
   disabled,
+  options,
 }: {
-  value: WindowDays;
-  onChange: (days: WindowDays) => void;
+  value: T;
+  onChange: (days: T) => void;
   disabled?: boolean;
+  /** Other windows than the dashboard's (WINDOW_OPTIONS), e.g. 7/30/90 days of venue stats. */
+  options?: readonly WindowOption<T>[];
 }) {
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const choices = options ?? (WINDOW_OPTIONS as unknown as readonly WindowOption<T>[]);
 
   const move = (index: number, step: number) => {
-    const next = (index + step + WINDOW_OPTIONS.length) % WINDOW_OPTIONS.length;
-    onChange(WINDOW_OPTIONS[next].days);
+    const next = (index + step + choices.length) % choices.length;
+    onChange(choices[next].days);
     refs.current[next]?.focus();
   };
 
@@ -35,7 +45,7 @@ export default function WindowPicker({
       aria-label="Timeframe"
       className="inline-flex rounded-full border border-line bg-surface p-1"
     >
-      {WINDOW_OPTIONS.map((option, index) => {
+      {choices.map((option, index) => {
         const selected = option.days === value;
         return (
           <button

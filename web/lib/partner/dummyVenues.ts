@@ -11,6 +11,7 @@
  *
  * TODO(backend): delete together with dummyData.ts and demoStore.ts.
  */
+import type { DemoState } from './demoStore';
 import { districtName, stateCodeOfDistrict } from './indiaGeo';
 import { addDays, clockMinutes, emptyWorkingHours, hasAnyHours, istDay, istInstant, weekdayOf } from './venueRules';
 import type {
@@ -28,6 +29,7 @@ import type {
   VenueBookingStatus,
   VenueBookingUnit,
   VenueCompleteness,
+  VenueHiddenByLessgo,
   VenuePaymentSetup,
   VenuePaymentStatus,
   VenuePayoutDetails,
@@ -57,6 +59,8 @@ export interface DemoVenueRecord {
   /** The IST day `bookings` were made for. */
   bookingsDay: string;
   queries: PartnerVenueQuery[];
+  /** Lessgo hid the page from the app (Admin → Partners); it stays editable. */
+  hidden?: VenueHiddenByLessgo;
 }
 
 // ── Small builders ──────────────────────────────────────────────────────────
@@ -689,6 +693,7 @@ interface QuerySeed {
   messages: ['guest' | 'partner', string, number][];
 }
 
+/** Groups ask from a live Partner page, so only partners with a seeded page have questions. */
 const QUERY_SEEDS: Record<string, QuerySeed[]> = {
   ptr_brew_bros: [
     {
@@ -827,93 +832,6 @@ const QUERY_SEEDS: Record<string, QuerySeed[]> = {
       ],
     },
   ],
-  ptr_slice_republic: [
-    {
-      holder: 'Aditi V.',
-      topic: 'booking',
-      subject: 'Table for 12 on Saturday?',
-      status: 'open',
-      unread: true,
-      outletId: 'out_slc_bandra',
-      preferredDay: 5,
-      partySize: 12,
-      messages: [['guest', 'Do you take reservations for 12 at Bandra on Saturday night?', 7]],
-    },
-  ],
-  ptr_playzone: [
-    {
-      holder: 'Rohan T.',
-      topic: 'pricing',
-      subject: 'Game cards for a group of 10',
-      status: 'open',
-      unread: true,
-      outletId: 'out_plz_banjara',
-      partySize: 10,
-      messages: [['guest', 'Is there a group rate on game cards if 10 of us come together?', 15]],
-    },
-  ],
-  ptr_coastal_curry: [
-    {
-      holder: 'Fatima Z.',
-      topic: 'other',
-      subject: 'Jain food options?',
-      status: 'answered',
-      unread: false,
-      outletId: 'out_ccc_fort_kochi',
-      messages: [
-        ['guest', 'Do you have Jain options on the menu?', 40],
-        ['partner', 'We do — ask for the Jain thali; the kitchen makes it fresh without onion or garlic.', 38],
-      ],
-    },
-  ],
-  ptr_trail_tribe: [
-    {
-      holder: 'Varun K.',
-      topic: 'availability',
-      subject: 'Coorg trek for 8 next weekend',
-      status: 'open',
-      unread: true,
-      outletId: 'out_trt_coorg',
-      preferredDay: 6,
-      partySize: 8,
-      messages: [['guest', 'Any spots for 8 on the Coorg weekend trek? Two of us are first-timers.', 20]],
-    },
-  ],
-  ptr_showspot: [
-    {
-      holder: 'Neha G.',
-      topic: 'booking',
-      subject: 'Seats together for 20 at a premiere',
-      status: 'open',
-      unread: true,
-      preferredDay: 9,
-      partySize: 20,
-      messages: [['guest', 'Can you hold 20 seats together for our group at next week’s premiere?', 11]],
-    },
-  ],
-  ptr_wanderloop: [
-    {
-      holder: 'Siddharth R.',
-      topic: 'pricing',
-      subject: 'Group rate for 6 rooms in Coorg',
-      status: 'open',
-      unread: true,
-      preferredDay: 20,
-      partySize: 12,
-      messages: [['guest', 'We need 6 rooms in Coorg for two nights. Is there a group rate?', 18]],
-    },
-  ],
-  ptr_stylecart: [
-    {
-      holder: 'Riya M.',
-      topic: 'other',
-      subject: 'Bulk order for a college fest',
-      status: 'open',
-      unread: true,
-      partySize: 40,
-      messages: [['guest', 'We’re ordering 40 fest T-shirts — can the Lessgo code stack with your bulk discount?', 26]],
-    },
-  ],
 };
 
 function seedQueries(partnerId: string, outlets: readonly PartnerOutlet[], now: number): PartnerVenueQuery[] {
@@ -945,6 +863,34 @@ function seedQueries(partnerId: string, outlets: readonly PartnerOutlet[], now: 
       };
     })
     .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt));
+}
+
+/**
+ * The partner's demo page and bookings, seeded on first use; bookings are
+ * re-made each IST day and pending ones close once their slot is over.
+ * `changed` says the caller should save the store. Shared by the portal
+ * (partnerApi.ts) and Admin → Partners (adminPartnersApi.ts).
+ */
+export function demoVenueRecordFor(state: DemoState, account: PartnerAccount, now: number): { record: DemoVenueRecord; changed: boolean } {
+  const outlets = state.outlets.filter((outlet) => outlet.partnerId === account.id);
+  const venues = (state.venues ??= {});
+  let record = venues[account.id];
+  let changed = false;
+  if (!record) {
+    record = seedVenueRecord(account, outlets, now);
+    venues[account.id] = record;
+    changed = true;
+  } else if (record.bookingsDay !== istDay(now)) {
+    record.bookings = seedVenueBookings(account.id, record.setups, outlets, now);
+    record.bookingsDay = istDay(now);
+    changed = true;
+  } else if (expireLapsedBookings(record.bookings, now)) {
+    changed = true;
+  }
+  // The page's DP is always the account's brand logo.
+  if (account.logoUrl) record.profile.logoUrl = account.logoUrl;
+  else delete record.profile.logoUrl;
+  return { record, changed };
 }
 
 /** A partner's demo page, setups, payment details, bookings and queries. */
@@ -1005,9 +951,11 @@ export function demoSetupProblems(
   setup: VenueBookingSetup | null,
   profile: VenueProfile,
   payout: VenuePayoutDetails | null,
+  hiddenByLessgo = false,
 ): string[] {
   if (!setup) return ['Bookings aren’t set up for this outlet yet.'];
   const problems: string[] = [];
+  if (hiddenByLessgo) problems.push('Lessgo has hidden your Partner page from the app.');
   if (!setup.enabled) problems.push('Bookings are switched off.');
   if (outlet.status !== 'active') problems.push('The outlet is paused.');
   if (!profile.published) problems.push('Your Partner page isn’t published.');

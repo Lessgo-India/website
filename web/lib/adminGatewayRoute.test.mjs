@@ -578,3 +578,78 @@ test("passes gateway errors through with code and details, and relays 204s", asy
   assert.equal(empty.status, 204);
   assert.equal(await empty.text(), "");
 });
+
+test("forwards Partner page overviews, venue stats and the visibility PUT", async () => {
+  const overview = await route.GET(
+    new Request("http://local/api/admin/gateway/partners/ptr_brew_bros/venue?days=90"),
+    context("partners", "ptr_brew_bros", "venue"),
+  );
+  const stats = await route.GET(
+    new Request("http://local/api/admin/gateway/venues/stats?days=7"),
+    context("venues", "stats"),
+  );
+  assert.deepEqual([overview.status, stats.status], [200, 200]);
+  assert.deepEqual(
+    calls.map((call) => call.slice(0, 2)),
+    [
+      ["partners/ptr_brew_bros/venue", "?days=90"],
+      ["venues/stats", "?days=7"],
+    ],
+  );
+
+  const visibility = ["partners", "ptr_brew_bros", "venue", "visibility"];
+  const url = `http://local/api/admin/gateway/${visibility.join("/")}`;
+  const hidden = await route.PUT(
+    new Request(url, {
+      method: "PUT",
+      headers: { ...sameOrigin, "content-type": "application/json" },
+      body: JSON.stringify({ hidden: true, reason: "Photos of another venue." }),
+    }),
+    context(...visibility),
+  );
+  assert.equal(hidden.status, 200);
+  assert.deepEqual(calls[2], [
+    visibility.join("/"),
+    "",
+    session,
+    { method: "PUT", body: { hidden: true, reason: "Photos of another venue." } },
+  ]);
+
+  const broad = await route.PUT(
+    new Request(url, {
+      method: "PUT",
+      headers: { ...sameOrigin, "content-type": "application/json" },
+      body: JSON.stringify({ hidden: true, reason: "x", by: "someone" }),
+    }),
+    context(...visibility),
+  );
+  const crossOrigin = await route.PUT(
+    new Request(url, {
+      method: "PUT",
+      headers: { origin: "https://attacker.example", "sec-fetch-site": "cross-site", "content-type": "application/json" },
+      body: JSON.stringify({ hidden: false }),
+    }),
+    context(...visibility),
+  );
+  const elsewhere = await route.PUT(
+    new Request("http://local/api/admin/gateway/partners/ptr_brew_bros", {
+      method: "PUT",
+      headers: { ...sameOrigin, "content-type": "application/json" },
+      body: JSON.stringify({ hidden: false }),
+    }),
+    context("partners", "ptr_brew_bros"),
+  );
+  const queried = await route.PUT(
+    new Request(`${url}?hidden=true`, {
+      method: "PUT",
+      headers: { ...sameOrigin, "content-type": "application/json" },
+      body: JSON.stringify({ hidden: false }),
+    }),
+    context(...visibility),
+  );
+  assert.deepEqual(
+    [broad.status, crossOrigin.status, elsewhere.status, queried.status],
+    [400, 403, 404, 404],
+  );
+  assert.equal(calls.length, 3);
+});

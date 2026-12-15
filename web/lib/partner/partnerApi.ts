@@ -54,17 +54,16 @@ import {
   demoCompleteness,
   demoRegions,
   demoSetupProblems,
-  expireLapsedBookings,
+  demoVenueRecordFor,
   fitsGrid,
   paymentAfterEnd,
-  seedVenueBookings,
-  seedVenueRecord,
   slotHasRoom,
   type DemoVenueBooking,
   type DemoVenueRecord,
 } from './dummyVenues';
 import { getGeoDistrict, isPincodeInState, stateCodeOfDistrict } from './indiaGeo';
 import { partnerMediaError, type PartnerMediaKind, type PartnerMediaUpload } from './partnerMedia';
+import { DEFAULT_ANALYTICS_DAYS, MAX_ANALYTICS_DAYS, venueAnalytics } from './venueAnalytics';
 import {
   can,
   computeDiscount,
@@ -114,6 +113,7 @@ import type {
   PartnerVoucherLookup,
   RedemptionChannel,
   RevealedCredential,
+  VenueAnalytics,
   VenueAvailability,
   VenueBookingSetup,
   VenueBookingSetupInput,
@@ -1536,22 +1536,8 @@ function demoGuard(session: PartnerSession, account: PartnerAccount, permission:
  * brand logo.
  */
 function venueRecord(state: DemoState, account: PartnerAccount, now = Date.now()): DemoVenueRecord {
-  const outlets = state.outlets.filter((outlet) => outlet.partnerId === account.id);
-  const venues = (state.venues ??= {});
-  let record = venues[account.id];
-  if (!record) {
-    record = seedVenueRecord(account, outlets, now);
-    venues[account.id] = record;
-    persist(state);
-  } else if (record.bookingsDay !== istDay(now)) {
-    record.bookings = seedVenueBookings(account.id, record.setups, outlets, now);
-    record.bookingsDay = istDay(now);
-    persist(state);
-  } else if (expireLapsedBookings(record.bookings, now)) {
-    persist(state);
-  }
-  if (account.logoUrl) record.profile.logoUrl = account.logoUrl;
-  else delete record.profile.logoUrl;
+  const { record, changed } = demoVenueRecordFor(state, account, now);
+  if (changed) persist(state);
   return record;
 }
 
@@ -1577,6 +1563,7 @@ function venueProfileView(state: DemoState, account: PartnerAccount, record: Dem
     profile: record.profile,
     regions: demoRegions(outlets, record.profile.extraDistrictIds),
     completeness: demoCompleteness(record.profile, account, outlets.filter((outlet) => outlet.status === 'active').length),
+    ...(record.hidden ? { hiddenByLessgo: { at: record.hidden.at, reason: record.hidden.reason } } : {}),
   });
 }
 
@@ -1719,7 +1706,7 @@ function setupOutletView(record: DemoVenueRecord, outlet: PartnerOutlet): Partne
             .sort((a, b) => a.date.localeCompare(b.date)),
         }
       : null,
-    problems: demoSetupProblems(outlet, setup, record.profile, record.payout),
+    problems: demoSetupProblems(outlet, setup, record.profile, record.payout, !!record.hidden),
   });
 }
 
@@ -2166,6 +2153,42 @@ export async function actOnVenueBooking(
   booking.updatedAt = now;
   persist(state);
   return withActions(booking);
+}
+
+/**
+ * Bookings and questions received in the last `days` IST days (Insights).
+ *
+ * DUMMY: the offers service's rules (venueAnalytics.ts) over the demo
+ *   bookings and questions.
+ * BACKEND: GET /api/partner/venue-analytics?days&outletId → VenueAnalytics
+ *   (permission bookings.setup, feature bookings; days 1–180, default 30).
+ */
+export async function getVenueAnalytics(
+  session: PartnerSession,
+  options: { days?: number; outletId?: string } = {},
+): Promise<VenueAnalytics> {
+  const days = options.days ?? DEFAULT_ANALYTICS_DAYS;
+  if (backendEnabled()) {
+    const query = [`days=${days}`, ...(options.outletId ? [`outletId=${encodeURIComponent(options.outletId)}`] : [])].join('&');
+    return bff<VenueAnalytics>('GET', `/venue-analytics?${query}`);
+  }
+
+  await pause(300);
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'bookings.setup', 'bookings');
+  if (!Number.isInteger(days) || days < 1 || days > MAX_ANALYTICS_DAYS) {
+    throw new PartnerApiError(`days must be 1–${MAX_ANALYTICS_DAYS}.`, 400, 'invalid_input');
+  }
+  const record = venueRecord(state, account);
+  const { outletId } = options;
+  return venueAnalytics({
+    days,
+    now: Date.now(),
+    ...(outletId ? { outletId } : {}),
+    bookings: record.bookings.filter((booking) => !outletId || booking.outletId === outletId),
+    queries: record.queries.filter((query) => !outletId || query.outletId === outletId),
+  });
 }
 
 function queriesOf(session: PartnerSession) {

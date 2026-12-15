@@ -7,10 +7,11 @@ import { useSignedInPartner } from './PartnerSessionProvider';
 
 const TABS = [
   { href: '/partner/venue-bookings', label: 'Bookings' },
+  { href: '/partner/venue-bookings/insights', label: 'Insights' },
   { href: '/partner/venue-bookings/setup', label: 'Setup' },
 ] as const;
 
-/** "Bookings | Setup" above the venue-booking pages; counter staff only get the list. */
+/** "Bookings | Insights | Setup" above the venue-booking pages; counter staff only get the list. */
 export default function VenueBookingsTabs() {
   const pathname = usePathname();
   const session = useSignedInPartner();

@@ -1,5 +1,6 @@
 import { BACKEND_API } from './config';
 import { createAccountDeletionWorkflow } from './accountDeletion';
+import type { PublicVenueListItem, PublicVenuePage } from './partner/venueTypes';
 import type { EventDetail, EventPreview, Muo, Profile } from './types';
 
 const PROFILE_AVATAR_BASE_URL =
@@ -121,6 +122,17 @@ async function request<T>(
 // --- Public (no auth): shareable deep-link preview + OG metadata ---
 export function getEventPreview(id: string): Promise<EventPreview> {
   return request<EventPreview>(`/public/events/${encodeURIComponent(id)}`);
+}
+
+/** A live Partner page for lessgo.in/venues/:handle (404 unless published and shown). */
+export function getPublicVenuePage(handle: string): Promise<PublicVenuePage> {
+  return request<PublicVenuePage>(`/public/venues/${encodeURIComponent(handle)}`, { timeoutMs: 8_000 });
+}
+
+/** Every live Partner page, for the venue index and the sitemap. */
+export async function listPublicVenues(timeoutMs = 8_000): Promise<PublicVenueListItem[]> {
+  const { venues } = await request<{ venues?: PublicVenueListItem[] }>('/public/venues', { timeoutMs });
+  return Array.isArray(venues) ? venues : [];
 }
 
 // --- Authenticated (Firebase ID token as Bearer) ---
