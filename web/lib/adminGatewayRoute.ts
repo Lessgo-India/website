@@ -2,12 +2,14 @@ import {
   isAllowedAdminDelete,
   isAllowedAdminPatch,
   isAllowedAdminPost,
+  isAllowedAdminPut,
   isAllowedAdminRead,
   isAdminPartnerLogoUpload,
   isBodylessAdminPost,
   isValidAdminAlertUnsubscribeBody,
   isValidAdminPatchBody,
   isValidAdminPostBody,
+  isValidAdminPutBody,
 } from "./adminGatewayPolicy.js";
 import { bodyIsEmpty } from "./requestBody.js";
 
@@ -16,7 +18,7 @@ export type AdminGatewayRouteContext = {
 };
 
 interface GatewayCallOptions {
-  method?: "GET" | "POST" | "PATCH" | "DELETE";
+  method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
   body?: unknown;
   formData?: FormData;
 }
@@ -255,6 +257,33 @@ export function createAdminGatewayHandlers<Session>(
     return reply(result.status, result.body);
   }
 
+  async function PUT(
+    request: Request,
+    context: AdminGatewayRouteContext,
+  ): Promise<Response> {
+    const parsed = await readAdminRequest(request, context);
+    if ("response" in parsed) return parsed.response;
+    if (!isAllowedAdminPut(parsed.segments) || new URL(request.url).search) {
+      return reply(404, { message: "Unknown admin endpoint." });
+    }
+    if (!isSameOriginMutation(request)) {
+      return reply(403, { message: "Cross-origin admin mutation denied." });
+    }
+    const parsedBody = await readJsonBody(request);
+    if ("response" in parsedBody) return parsedBody.response;
+    if (!isValidAdminPutBody(parsed.segments, parsedBody.body)) {
+      return reply(400, { message: "Invalid admin request." });
+    }
+
+    const result = await deps.callGateway(
+      parsed.segments.join("/"),
+      "",
+      parsed.session,
+      { method: "PUT", body: parsedBody.body },
+    );
+    return reply(result.status, result.body);
+  }
+
   async function POST(
     request: Request,
     context: AdminGatewayRouteContext,
@@ -342,5 +371,5 @@ export function createAdminGatewayHandlers<Session>(
     return reply(result.status, result.body);
   }
 
-  return { GET, POST, PATCH, DELETE };
+  return { GET, POST, PUT, PATCH, DELETE };
 }

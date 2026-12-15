@@ -4,6 +4,7 @@ import {
   isAllowedAdminDelete,
   isAllowedAdminPatch,
   isAllowedAdminPost,
+  isAllowedAdminPut,
   isAllowedAdminRead,
   isAdminPartnerLogoUpload,
   isBodylessAdminPost,
@@ -13,6 +14,7 @@ import {
   isValidAdminPatchBody,
   isValidAdminReportPatchBody,
   isValidAdminPostBody,
+  isValidAdminPutBody,
 } from "./adminGatewayPolicy.js";
 
 const id = "66aa11bb22cc33dd44ee55ff";
@@ -452,6 +454,15 @@ test("validates partner POST bodies by shape, leaving business rules to the offe
   assert.equal(isValidAdminPostBody(review, { decision: "approve", note: "x" }), false);
   assert.equal(isValidAdminPostBody(review, { decision: "reject" }), false);
   assert.equal(isValidAdminPostBody(review, { decision: "publish" }), false);
+  assert.equal(isValidAdminPostBody(review, { decision: "approve", reviewRevision: 3 }), true);
+  assert.equal(
+    isValidAdminPostBody(review, { decision: "reject", note: "Fix the dates please.", reviewRevision: 1 }),
+    true,
+  );
+  for (const reviewRevision of [0, -1, 1.5, "2", null]) {
+    assert.equal(isValidAdminPostBody(review, { decision: "approve", reviewRevision }), false);
+  }
+  assert.equal(isValidAdminPostBody(review, { reviewRevision: 2 }), false);
 
   const approval = ["partner-applications", applicationId, "approve"];
   assert.equal(
@@ -484,6 +495,55 @@ test("validates partner POST bodies by shape, leaving business rules to the offe
     isValidAdminPostBody(rejection, { reason: "Not a fit", status: "rejected" }),
     false,
   );
+});
+
+test("allows Partner page overviews and venue stats with a ?days window", () => {
+  const none = new URLSearchParams();
+  const days = (value) => new URLSearchParams({ days: value });
+  assert.equal(isAllowedAdminRead(["partners", partnerId, "venue"], none), true);
+  assert.equal(isAllowedAdminRead(["partners", partnerId, "venue"], days("30")), true);
+  assert.equal(isAllowedAdminRead(["venues", "stats"], days("365")), true);
+  assert.equal(isAllowedAdminRead(["venues", "stats"], none), true);
+  for (const bad of ["0", "366", "7.5", "-1", "30d", ""]) {
+    assert.equal(isAllowedAdminRead(["venues", "stats"], days(bad)), false, bad);
+    assert.equal(isAllowedAdminRead(["partners", partnerId, "venue"], days(bad)), false, bad);
+  }
+  assert.equal(isAllowedAdminRead(["venues", "stats"], new URLSearchParams("days=7&days=30")), false);
+  assert.equal(isAllowedAdminRead(["partners", partnerId, "venue"], new URLSearchParams({ outletId: "out_1" })), false);
+  assert.equal(isAllowedAdminRead(["partners", "brew_bros", "venue"], none), false);
+  assert.equal(isAllowedAdminRead(["partners", partnerId, "venue", "visibility"], none), false);
+  assert.equal(isAllowedAdminRead(["venues"], none), false);
+  assert.equal(isAllowedAdminRead(["venues", "brewbros"], none), false);
+});
+
+test("allows only the Partner page visibility PUT, with { hidden, reason? }", () => {
+  const visibility = ["partners", partnerId, "venue", "visibility"];
+  assert.equal(isAllowedAdminPut(visibility), true);
+  for (const segments of [
+    ["partners", partnerId, "venue"],
+    ["partners", "66aa11bb22cc33dd44ee55ff", "venue", "visibility"],
+    ["partners", partnerId, "venue", "visibility", "x"],
+    ["partners", partnerId],
+    ["venues", "stats"],
+  ]) {
+    assert.equal(isAllowedAdminPut(segments), false, segments.join("/"));
+  }
+
+  assert.equal(isValidAdminPutBody(visibility, { hidden: true, reason: "Misleading photos" }), true);
+  assert.equal(isValidAdminPutBody(visibility, { hidden: false }), true);
+  // The offers service, not the BFF, insists on a reason when hiding.
+  assert.equal(isValidAdminPutBody(visibility, { hidden: true }), true);
+  assert.equal(isValidAdminPutBody(visibility, { hidden: "true", reason: "x" }), false);
+  assert.equal(isValidAdminPutBody(visibility, { reason: "Misleading photos" }), false);
+  assert.equal(isValidAdminPutBody(visibility, { hidden: true, reason: 5 }), false);
+  assert.equal(isValidAdminPutBody(visibility, { hidden: true, reason: "x".repeat(301) }), false);
+  assert.equal(isValidAdminPutBody(visibility, { hidden: true, reason: "ok", by: "someone" }), false);
+  assert.equal(isValidAdminPutBody(visibility, null), false);
+  assert.equal(isValidAdminPutBody(["partners", partnerId], { hidden: true }), false);
+  // No other verb reaches it.
+  assert.equal(isAllowedAdminPatch(visibility), false);
+  assert.equal(isAllowedAdminPost(visibility), false);
+  assert.equal(isAllowedAdminDelete(visibility), false);
 });
 
 test("allows exactly the partner PATCHes with their bodies", () => {
@@ -544,4 +604,124 @@ test("allows exactly the partner PATCHes with their bodies", () => {
   assert.equal(isValidAdminPatchBody(["stats"], { done: true }), false);
   // Partner endpoints never gain DELETE.
   assert.equal(isAllowedAdminDelete(["partners", partnerId]), false);
+});
+
+// ── Admin → Flights (web/lib/adminFlightsApi.ts) ────────────────────────────
+
+const ringRule = (overrides = {}) => ({ on: true, regions: [], percent: 100, ...overrides });
+
+function flightInput(overrides = {}) {
+  return {
+    etag: "etag-1765800000000-12",
+    enabled: true,
+    minAppVersion: "5.23.0",
+    rings: {
+      devs: ringRule(),
+      team: ringRule(),
+      beta: ringRule({ regions: ["UP-gautam-buddha-nagar", "DL"] }),
+      everyone: ringRule({ regions: ["UP-gautam-buddha-nagar"], percent: 10 }),
+    },
+    ...overrides,
+  };
+}
+
+const withEveryone = (overrides) =>
+  flightInput({ rings: { ...flightInput().rings, everyone: ringRule(overrides) } });
+
+test("allows the Flights view and checking one user, with an exact query", () => {
+  const none = new URLSearchParams();
+  const check = (query) => isAllowedAdminRead(["flights", "check"], new URLSearchParams(query));
+  assert.equal(isAllowedAdminRead(["flights"], none), true);
+  assert.equal(check({ userId: "9000000010" }), true);
+  assert.equal(check({ userId: "9000000010", appVersion: "5.23.0", platform: "ios" }), true);
+  assert.equal(check({ userId: "dev_user-1+test", platform: "web" }), true);
+
+  assert.equal(isAllowedAdminRead(["flights"], new URLSearchParams({ key: "venue_bookings" })), false);
+  for (const query of [
+    {},
+    { userId: "94" },
+    { userId: "9452 976765" },
+    { userId: "x".repeat(65) },
+    { userId: "9000000010", appVersion: "5.23" },
+    { userId: "9000000010", appVersion: "v5.23.0" },
+    { userId: "9000000010", platform: "windows" },
+    { userId: "9000000010", ring: "devs" },
+  ]) {
+    assert.equal(check(query), false, JSON.stringify(query));
+  }
+  assert.equal(check("userId=9000000010&userId=9000000001"), false);
+  assert.equal(isAllowedAdminRead(["flights", "venue_bookings"], none), false);
+  assert.equal(isAllowedAdminRead(["flights", "check", "9000000010"], none), false);
+  assert.equal(isAllowedAdminRead(["flight-rings"], none), false);
+});
+
+test("allows only the two Flights PUTs, with exact bodies", () => {
+  const flight = ["flights", "venue_bookings"];
+  const rings = ["flight-rings"];
+  for (const segments of [flight, ["flights", "brand_offers"], ["flights", "online_payments"], rings]) {
+    assert.equal(isAllowedAdminPut(segments), true, segments.join("/"));
+  }
+  for (const segments of [
+    ["flights"],
+    ["flights", "check"],
+    ["flights", "Venue_Bookings"],
+    ["flights", "venue-bookings"],
+    ["flights", "v"],
+    ["flights", "venue_bookings", "rings"],
+    ["flight-rings", "devs"],
+  ]) {
+    assert.equal(isAllowedAdminPut(segments), false, segments.join("/"));
+  }
+
+  assert.equal(isValidAdminPutBody(flight, flightInput()), true);
+  assert.equal(isValidAdminPutBody(flight, flightInput({ enabled: false, minAppVersion: null })), true);
+  const withoutVersion = flightInput();
+  delete withoutVersion.minAppVersion;
+  for (const [label, body] of [
+    ["empty etag", flightInput({ etag: " " })],
+    ["enabled as text", flightInput({ enabled: "true" })],
+    ["partial version", flightInput({ minAppVersion: "5.23" })],
+    ["empty version", flightInput({ minAppVersion: "" })],
+    ["missing field", withoutVersion],
+    ["extra field", { ...flightInput(), description: "Book Partner venues" }],
+    ["missing ring", flightInput({ rings: { devs: ringRule(), team: ringRule(), beta: ringRule() } })],
+    ["unknown ring", flightInput({ rings: { ...flightInput().rings, admins: ringRule() } })],
+    ["percent 0", withEveryone({ percent: 0 })],
+    ["percent 101", withEveryone({ percent: 101 })],
+    ["fractional percent", withEveryone({ percent: 10.5 })],
+    ["percent as text", withEveryone({ percent: "10" })],
+    ["lowercase state", withEveryone({ regions: ["up"] })],
+    ["city name", withEveryone({ regions: ["Noida"] })],
+    ["dangling dash", withEveryone({ regions: ["UP-"] })],
+    ["duplicate region", withEveryone({ regions: ["DL", "DL"] })],
+    ["regions as text", withEveryone({ regions: "DL" })],
+    ["extra rule field", withEveryone({ seed: "venue_bookings" })],
+  ]) {
+    assert.equal(isValidAdminPutBody(flight, body), false, label);
+  }
+
+  const members = { etag: "etag-1765800000000-12", devs: ["9000000001"], team: ["9000000002", "9000000010"] };
+  assert.equal(isValidAdminPutBody(rings, members), true);
+  assert.equal(isValidAdminPutBody(rings, { ...members, devs: [], team: [] }), true);
+  for (const [label, body] of [
+    ["short id", { ...members, devs: ["94"] }],
+    ["duplicate id", { ...members, devs: ["9000000001", "9000000001"] }],
+    ["list as text", { ...members, team: "9000000002" }],
+    ["no etag", { devs: [], team: [] }],
+    ["beta list", { ...members, beta: [] }],
+  ]) {
+    assert.equal(isValidAdminPutBody(rings, body), false, label);
+  }
+
+  // Bodies don't cross over between PUTs.
+  assert.equal(isValidAdminPutBody(flight, members), false);
+  assert.equal(isValidAdminPutBody(rings, flightInput()), false);
+  assert.equal(isValidAdminPutBody(["partners", partnerId, "venue", "visibility"], flightInput()), false);
+  assert.equal(isValidAdminPutBody(flight, { hidden: true, reason: "Misleading photos" }), false);
+  // No other verb reaches them.
+  for (const segments of [flight, rings, ["flights"], ["flights", "check"]]) {
+    assert.equal(isAllowedAdminPost(segments), false, segments.join("/"));
+    assert.equal(isAllowedAdminPatch(segments), false, segments.join("/"));
+    assert.equal(isAllowedAdminDelete(segments), false, segments.join("/"));
+  }
 });

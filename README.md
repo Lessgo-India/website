@@ -14,7 +14,8 @@ The Lessgo website. It does four jobs:
    decides the partner type: in-store, online checkout code or bookings via
    the partner's API — issues their logins (user ID + one-time temporary
    password), approves online integrations for production ("go-live"), and
-   reviews their campaigns before they reach the app.
+   reviews their campaigns before they reach the app. Its **Flights** section
+   (`/admin/flights`, below) rolls app features out by ring and region.
 5. **Design system** — the public `/design` catalogue documents the native
    app's brand, color palettes, typography, iconography, components, layout,
    motion and voice. A host rewrite serves the same page at
@@ -24,7 +25,12 @@ The Lessgo website. It does four jobs:
    Vibes tray (State/District, age and gender targeting). In-store partners
    redeem guests' vouchers at the counter; online partners (shops,
    ticketing/travel platforms) see their orders or bookings and connect their
-   checkout or booking API under Integrations. Demo logins are listed on
+   checkout or booking API under Integrations. Every partner edits a Partner
+   page (shown in the app and on the website at `/venues/<handle>`) and
+   answers groups' queries; in-store partners also take Lessgo-hosted venue
+   bookings per outlet and see booking insights. New bookings and questions show
+   up under a bell and, once turned on, as device (PWA) notifications. Demo
+   logins are listed on
    `/partner/login`, and logins issued from Admin → Partners work there in the
    same browser. The backend switch-over steps are in
    `web/lib/partner/config.ts` and `web/lib/adminPartnersApi.ts`.
@@ -245,7 +251,8 @@ or from **Settings → Partner app**; iPhone and iPad users use Safari's
 The worker caches only versioned frontend assets, app icons, and the dedicated
 offline reconnect screen. It never caches authenticated partner pages or
 `/api/*` responses, so campaign, redemption, order, and account data still
-requires a live connection.
+requires a live connection. It also shows booking and question alerts sent
+with Web Push (see [Notifications](#notifications)).
 
 ### Backend mode
 
@@ -271,12 +278,16 @@ the browser until the site is built with
 | `POST /api/partner/login/first-password` | `POST /partner-auth/first-password` | set (token stripped) |
 | `GET /api/partner/session` | `GET /partner-auth/session` | cleared on a 401 |
 | `POST /api/partner/logout` | `POST /partner-auth/logout` | always cleared (204) |
+| `POST /api/partner/media` | `POST /partner-media` (multipart `kind` + `file`) | sent as `x-partner-session`; cleared on a 401 |
 | `GET/POST/PUT/PATCH/DELETE /api/partner/<path>` | same method on `/partner/<path>` + query | sent as `x-partner-session`; cleared on a 401 |
 
 Only `x-partner-session`, `idempotency-key`, `x-partner-client-ip`,
 `x-request-id` and `content-type` are forwarded. Mutations must be same-origin
 JSON (64 KB max), paths are plain `[A-Za-z0-9_.:-]` segments, and gateway
 statuses and JSON bodies (`message`, `code`, `details`) pass through unchanged.
+The two uploads are the exception to JSON: the public application logo and
+Partner page media, one file per request — `kind` `logo`, `cover` or `gallery`
+takes a JPG, PNG or WebP up to 10 MB, `brochure` a PDF or image up to 25 MB.
 
 Submitting a campaign and confirming a redemption send an `Idempotency-Key`
 that names the user's action, not the request: the campaign wizard and the
@@ -311,6 +322,270 @@ Without `PARTNER_GATEWAY_URL` (or its fallbacks) and `PARTNER_GATEWAY_KEY`,
 the BFF and portal rules and `npm run test:admin-policy` for the admin
 allowlist and the admin/portal Content-Security-Policy.
 
+### Partner page, venue bookings & queries
+
+| Page | Who | Calls (`/api/partner/…`) |
+| --- | --- | --- |
+| `/partner/page` — public page editor with a live phone preview | owners, managers | `venue-profile` (GET/PUT), `venue-profile/publish`, `media` |
+| `/partner/venue-bookings` — bookings (with the guest's phone) and their actions | owners, managers; cashiers see their outlet | `bookings`, `bookings/:id`, `bookings/:id/actions` |
+| `/partner/venue-bookings/insights` — bookings, guests, requests answered, auto-declines, questions and advances for 7–180 days; daily bookings, popular times (IST weekday × hour), top units and outlets | owners, managers | `venue-analytics?days&outletId` |
+| `/partner/venue-bookings/setup` — one booking type per outlet, how new bookings are handled, how guests pay, dates, availability preview; payment details and online payments for owners | owners, managers | `booking-setup` (+ `/:outletId`, `/dates`, `/availability`), `payout`, `online-payments` (+ `/start`, `/onboarding-link`, `/refresh`) |
+| `/partner/queries` — inbox and replies | owners, managers | `queries`, `queries/:id`, `queries/:id/messages` |
+
+Venue bookings exist for in-store partners only; every partner type has a page
+and queries. The shapes are in
+[`web/lib/partner/venueTypes.ts`](web/lib/partner/venueTypes.ts), mirrored
+from `backend-offers-service`. Saving the page's hours or an outlet's setup can
+answer `409 bookings_exist` with `details.refs` when the change would move
+active upcoming bookings off the slots; both editors show the message and the
+refs. Renaming a unit keeps its `id` and is always allowed.
+
+Each outlet handles new bookings one way — ask me (`manual`), accept
+automatically (`instant`) or decline automatically (`decline`) — and a date can
+switch bookings off or use a different approval (`PUT …/dates`
+`{ date, closed, note?, approval? }`). Pending bookings wait for the partner and
+close by themselves only once their time has passed. Auto-declined bookings
+show an “Auto-declined” badge and offer “Accept anyway” while the slot is free
+(`409 slot_unavailable` otherwise, shown as the server's message). In dummy mode the
+bookings are re-made for the current day each day, and uploads stay in the
+browser (images shrunk to data URLs, PDFs as object URLs for that tab).
+Insights are worked out with the offers service's rules
+([`web/lib/partner/venueAnalytics.ts`](web/lib/partner/venueAnalytics.ts))
+from the demo bookings and questions.
+
+A published page links to its public web page (below). When Lessgo hides a
+page from the app (`hiddenByLessgo` on `venue-profile`), the Partner page shows
+why and who to contact, the page stays editable, and every outlet's setup lists
+it as the reason guests can't book.
+
+**Admin → Partners** shows each partner's **Partner page & bookings**: page
+status (live, draft, hidden by Lessgo with who, when and why), what's missing
+to publish, a link to the public page, every outlet's booking type, on/off,
+approval and blockers, and the window's stats (bookings by status,
+auto-declined, guests, upcoming, advances received and to refund, questions by
+status) — `GET /admin/partners/:id/venue?days`. **Hide from the app** (a reason
+of 5+ characters, which the partner sees) and **Show again** call `PUT
+/admin/partners/:id/venue/visibility { hidden, reason? }`; the directory has
+the totals across partners (`GET /admin/venues/stats?days`: pages live,
+drafts and hidden, outlets taking bookings, bookings by status, the most
+booked partners). The admin BFF allowlists those paths (`?days` 1–365; the
+PUT's body is checked by shape), and dummy mode computes the same views from
+the demo store.
+
+### Online advances (Cashfree)
+
+An outlet can take its advance (full price, a fixed amount, per guest or a
+percentage, like **Advance via UPI**) as an **Online advance**
+(`online_prepay`): guests pay online — UPI, cards or netbanking — into the
+partner's **own Cashfree account**. Lessgo is a Cashfree *Embedded Payments
+Partner*: it creates each partner as a Cashfree sub-merchant, the money
+settles to the venue, Cashfree's fees apply and Lessgo takes none. UPI
+advances (`upi_prepay`) are unchanged.
+
+- **Online payments card** (setup page, owners only — permission `payouts`,
+  feature `bookings`; hidden, with the **Online advance** option, when
+  `GET online-payments` says `available: false`): *not started* → a short
+  explainer and **Start online payments** (registered business name prefilled
+  from the legal name, email from the owner, a required 10-digit mobile;
+  `POST online-payments/start`) → *pending* → **Verify with Cashfree** (`POST
+  online-payments/onboarding-link` opens Cashfree's KYC page in a new tab,
+  valid about an hour, also shown as a link) and **Check status** (`POST
+  online-payments/refresh`) → *active* (merchant ID and contact on file).
+  *Rejected* and *suspended* accounts point to Cashfree support. A **Test
+  mode** / **Sandbox** badge shows outside production. Cashfree sends the owner
+  back to `/partner/venue-bookings/setup?payments=onboarding`, which re-checks
+  the account once and says where it stands. 409 `merchant_email_taken`, 422
+  `payments_rejected` and 409 `not_configured` show the server's message.
+- **Setup form**: “Online advance” takes the same advance fields as UPI; until
+  online payments are active it explains what's missing and links to the
+  card, and the outlet's `problems` include “Finish setting up online payments
+  under Payment details to take online advances.” Managers can't see the
+  account (owners only), so they always get the option; where online payments
+  aren't offered the server refuses it with a 422.
+- **Bookings**: online advances read “Paid online <time>”, “Waiting for the
+  online advance” or “Last try failed”; refunds “Refund in progress”,
+  “Refunded”, or “Automatic refund failed — refund the guest yourself, then
+  mark it refunded”. There's no **Mark advance received** for them (the gateway
+  verifies payments) and **Mark refunded** only appears once an automatic
+  refund failed. The inbox adds `booking_paid` (“Advance paid online”) and
+  `booking_refund_failed` (“Refund failed — refund it yourself”).
+- **Checkout pages** (public, `noindex`, no site chrome, analytics, consent
+  banner or website sign-in): the app opens
+  `/pay/venue/<bookingId>#session=<payment_session_id>&mode=<sandbox|production>&order=<orderId>&amount=<paise>&venue=<name>`
+  in the phone's browser. The session stays in the fragment — read in the
+  browser, never sent to the server — and the page shows “Pay ₹X advance to
+  <venue>”, loads Cashfree's JS SDK v3 and opens its checkout
+  (`Cashfree({ mode }).checkout({ paymentSessionId, redirectTarget: '_self' })`)
+  by itself once per order, with a **Pay** button for retries. A missing or
+  malformed fragment (or one for another booking) says “This payment link is
+  incomplete. Go back to Lessgo and tap Pay again.” Cashfree returns guests to
+  `/pay/venue/<bookingId>/done?order_id=…`, which never claims success (the
+  offers service learns it from Cashfree's webhook): “Payment submitted —
+  we’re confirming it” and **Open Lessgo** (`myapp://venues/bookings/<id>`).
+  [`proxy.ts`](proxy.ts) gives `/pay/*` its own nonce CSP: scripts from
+  `https://sdk.cashfree.com` only, and `connect-src`, `frame-src` and
+  `form-action` limited to `sdk.cashfree.com`, `api.cashfree.com`,
+  `sandbox.cashfree.com`, `payments.cashfree.com` and
+  `payments-test.cashfree.com` (the rest of the site is unchanged); `/pay/`
+  is also `X-Robots-Tag: noindex` and disallowed in `robots.txt`. Cashfree
+  only opens checkouts on whitelisted domains — add the site's domain in the
+  Cashfree dashboard before going live.
+
+In dummy mode online payments are available in test mode: starting them makes
+the account active at once and there's never a verification link. Brew Bros'
+account is already active, and its Whitefield outlet takes ₹200-a-guest
+online advances (paid, waiting, a failed try, refunded and a failed refund);
+declining or cancelling a paid one refunds it automatically a minute later.
+
+### Public Partner pages
+
+`/venues/<handle>` is a partner's page on the website, server-rendered from
+`GET {NEXT_PUBLIC_BACKEND_API}/public/venues/:handle` (the gateway's
+`/public/venues*`, no sign-in): cover, logo, venue type, open now, about,
+photos, menus, hours, outlets with directions and whether they take bookings,
+contacts, amenities, price and live offers, with an app download section. It
+sets OG/Twitter cards from the cover (or logo), a canonical URL, `index,
+follow`, and JSON-LD (a `LocalBusiness` per outlet with address, pin, phone
+and opening hours, plus breadcrumbs). Unknown, unpublished, hidden or
+suspended pages are a 404; a backend outage is an error, not a 404.
+`/venues` lists every live page by name (`GET /public/venues`), and the sitemap
+adds each page with its `updatedAt` (it still renders when the backend is
+unreachable). Images load straight from the partner media storage, as these
+marketing pages sit outside the portal's Content-Security-Policy.
+
+### Notifications
+
+New bookings (request, confirmed, advance due, declined automatically),
+advances reported or paid online, failed online refunds, guest cancellations
+and guest questions or replies reach
+the logins on the partner's **alert list** — by default the owners; counter
+staff on it only get bookings at their own outlet, never questions. Owners
+choose the list under **Settings → Notifications** (`PUT
+notifications/settings { recipientUserIds }`, permission
+`notifications.settings`); everyone else sees it read-only and whether they
+get alerts (`GET notifications/settings`).
+
+- **Bell** (every login, permission `notifications`): in the sidebar on
+  desktop and the header on phones, with the unread count (`9+` past nine) from
+  `GET /api/partner/notifications/unread` — every minute while the tab is
+  visible, when it comes back into focus, and as soon as the service worker
+  shows a push. It opens the login's inbox (`GET notifications?before&limit`,
+  newest first; **Load older** sends the opaque `nextBefore` cursor back
+  unchanged as `before`) with **Mark all read** (`POST notifications/read`).
+  Opening a notification marks it read (`{ ids }`) and follows its link.
+- **Deep links**: `/partner/venue-bookings?booking=<id>` opens that booking and
+  `/partner/queries?query=<id>` that thread, even outside the page's filters
+  (they're loaded by id). The query string survives signing in again.
+- **This device (Web Push)**: **Turn on notifications** asks for permission,
+  subscribes the `/partner` service worker with the server's VAPID key
+  (`push.publicKey`) and sends the browser's `PushSubscription.toJSON()` to
+  `POST notifications/push-subscriptions`; **Turn off** and signing out send
+  `DELETE notifications/push-subscriptions { endpoint }` and unsubscribe the
+  browser. A browser belongs to the login that turned it on last (up to 10
+  devices a login), and only the big browser push services are accepted.
+  [`public/partner-sw.js`](public/partner-sw.js) shows each push
+  (`{ title, body, url, tag, kind }`; a newer alert for the same booking or
+  question replaces the older one) and on a click focuses an open portal
+  window and navigates it to `url`, or opens one. iPhone and iPad only get
+  Web Push in the app added to the Home Screen (iOS 16.4+), which the card
+  explains; without VAPID keys on the server only the bell works.
+
+In dummy mode the inboxes are made from the demo bookings and questions (Brew
+Bros alerts its owner, manager and HSR counter login), and nothing can reach a
+device, so **This device** offers **Send a sample notification** instead —
+shown through the service worker and opening its booking or question like a
+real alert.
+
+### Outlets, campaigns & team
+
+Partners run their own account; every change below is also checked by the
+offers service, and the portal mirrors its rules in
+[`web/lib/partner/rules.ts`](web/lib/partner/rules.ts).
+
+- **Outlets** (`/partner/outlets`; changes: owners, permission `outlets.write`):
+  **Edit** (`PUT outlets/:id`, the same checks as adding one; a new name
+  carries over to upcoming bookings, while moving the outlet — another
+  district, or the map pin more than ~10 m — is refused with 409
+  `bookings_exist` until its upcoming venue bookings are over or cancelled),
+  **Pause / Reopen**, and **Remove**. The removal dialog asks `GET
+  outlets/:id/removal` first: while active counter staff work there (→
+  **Settings → Team**) or a running campaign — in review, scheduled, live or
+  paused — has no other open outlet (→ the campaign), it explains what to do
+  instead. Otherwise it says what will happen: upcoming bookings are cancelled
+  and guests told, online advances are refunded automatically, paid UPI
+  advances become **Refund due** for the partner to refund, and campaigns that
+  list other outlets too drop it. `DELETE outlets/:id` archives the outlet
+  (`status: "removed"`: gone from the portal, the app and booking; the admin
+  partner page shows it as **Removed**) and returns what it did, with a link to
+  Venue bookings when refunds or leftover bookings need attention. Repeating it
+  is safe: it finishes a removal that was cut short.
+- **Campaigns** (permission `campaigns.write`: owners and managers): besides
+  Pause / Resume, **End now** for live or paused ones (no new claims; coupons
+  already claimed stay valid until they expire), **Change end date** for live
+  or paused ones (`PATCH campaigns/:id/schedule { endAt }` — at least an hour
+  from now and at most 180 days after the start, checked before it's sent), and
+  **Withdraw from review** (`PATCH campaigns/:id { status: "draft" }`): a
+  withdrawn campaign is shown as **Withdrawn**, and **Edit & submit** sends it
+  back to review with the wizard, like a rejected one (`PUT campaigns/:id {
+  draft }`). Scheduled campaigns can't be ended.
+- **Team** (**Settings → Team**; owners and managers see the list, owners —
+  permission `team.write` — change it): **Add login** for a manager or counter
+  staff at one outlet (`POST team`) shows the temporary password once, with a
+  copy button, the invite text and whether it was emailed. For each login other
+  than the owners and your own: **Turn off / Turn on** (turning off signs it
+  out), **Move to outlet** for counter staff, and **Reset password** (a new
+  temporary password, shown once). Counter staff can't be turned back on at a
+  removed outlet — move them first.
+
+In the admin console a campaign review is pinned to the submission on screen:
+`POST /admin/campaigns/:id/review` sends the campaign's `reviewRevision`, and
+when the partner has withdrawn and resubmitted it meanwhile (409
+`review_stale`) the card says so and reloads the campaign.
+
+Dummy mode applies the same rules to the demo data: Brew Bros' Indiranagar and
+HSR outlets have counter-staff logins, so their removal points to Team, while
+Whitefield can go (its online advances are refunded); removing Strike Zone's
+Lower Parel outlet leaves UPI advances to refund.
+
+## 🛫 Admin → Flights
+
+`/admin/flights` rolls features out by ring and region. The gateway evaluates
+flights from a Firebase Remote Config server template per environment (local:
+a JSON template file) and publishes the changes made here to it. The page
+shows the environment (production in red), the template's source and version,
+and the last change and who made it, with a link to the Firebase console.
+
+- **Rings**: Devs and Team are lists of Lessgo user ids (a phone number such as
+  `+91 90000 00010` becomes its id); everyone else is Beta on staging and
+  Everyone on production. **Save** → `PUT /admin/flight-rings { etag, devs, team }`.
+- **A card per flight**: a kill switch (off = off for everyone; the ring
+  settings are kept), On/Off per ring, regions for Beta and Everyone (states
+  and districts from the partner portal's India geo data; none = everywhere),
+  a share of Everyone (1–100%, sticky per user) and a minimum app version,
+  with a line saying in plain words what the card does. **Save** (only once
+  something changed) → `PUT /admin/flights/:key { etag, enabled,
+  minAppVersion, rings }`; **Reset** discards the changes.
+- **Set in the Firebase console**: when the template has its own `<key>`
+  parameter (`controlledBy: "console"`), that parameter decides the flight.
+  The card lists its rules read-only and only the kill switch can change (it
+  beats the console); remove the parameter in the console to manage the
+  flight here.
+- **Check a user**: a phone number or user id, with an optional app version
+  and platform → their ring, home region and flights (`GET
+  /admin/flights/check?userId&appVersion&platform`).
+
+Every save sends the view's `etag`, and in production asks for confirmation
+first. When someone else published meanwhile (409 `flights_changed`) the page
+reloads and says so; unsaved changes on other cards are kept unless someone
+changed the same flight, which its card then points out. 422 `invalid_input`
+and 503 `flights_unavailable` show the gateway's message, and when the gateway
+has nowhere to publish (`writable: false`) the page is read-only and says why.
+The admin BFF allowlists exactly these routes and checks both bodies' shape
+([`web/lib/adminGatewayPolicy.js`](web/lib/adminGatewayPolicy.js)); the gateway
+records the admin (`x-admin-user`) with each change. Flights has no dummy
+mode. `npm run test:admin-policy` covers the allowlist and the page's rules
+([`web/lib/adminFlightsView.ts`](web/lib/adminFlightsView.ts)).
+
 ## 📂 Project structure
 
 ```
@@ -326,6 +601,7 @@ lessgo-website/
 │   │   └── terms/
 │   ├── api/early-access/    # MongoDB-backed interest signup endpoint
 │   ├── e/[id]/              # Event deep link (SSR, indexable)
+│   ├── pay/venue/[bookingId]/ # Online advance checkout (Cashfree) and /done
 │   ├── onboarding/          # Phone + OTP
 │   ├── me/                  # Signed-in home
 │   ├── globals.css          # Design tokens, base styles, luma-* compat layer

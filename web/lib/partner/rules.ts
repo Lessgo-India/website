@@ -11,6 +11,7 @@ import type {
   BookingConfig,
   BookingProduct,
   CampaignOffer,
+  CampaignStatus,
   OfferGender,
   OfferTargeting,
   OnlineCheckoutConfig,
@@ -569,6 +570,51 @@ export function validateCampaignDraft(
   return errors;
 }
 
+// ── Campaign controls (partner portal) ─────────────────────────────────────
+
+/** What a partner can set with PATCH /campaigns/:id { status }. */
+export type PartnerCampaignStatusChange = 'paused' | 'live' | 'ended' | 'draft';
+
+/**
+ * The statuses each change starts from: pause / resume a running campaign,
+ * end it now (claimed coupons stay valid until they expire) or withdraw one
+ * from review (back to an editable draft).
+ */
+export const PARTNER_CAMPAIGN_TRANSITIONS: Record<PartnerCampaignStatusChange, readonly CampaignStatus[]> = {
+  paused: ['live'],
+  live: ['paused'],
+  ended: ['live', 'paused'],
+  draft: ['in_review'],
+};
+
+export function canChangeCampaignStatus(from: CampaignStatus, to: PartnerCampaignStatusChange): boolean {
+  return PARTNER_CAMPAIGN_TRANSITIONS[to].includes(from);
+}
+
+/** A running campaign's end can move (live or paused). */
+export function canChangeCampaignEnd(status: CampaignStatus): boolean {
+  return status === 'live' || status === 'paused';
+}
+
+/** A new end must leave at least this long (sooner = end it now). */
+export const MIN_CAMPAIGN_END_NOTICE_MS = 60 * 60 * 1000;
+
+/** Why a running campaign can't end at `nextEndMs`, or null. */
+export function campaignEndDateProblem(
+  schedule: { startMs: number; endMs: number },
+  nextEndMs: number,
+  now: number,
+): string | null {
+  if (!Number.isFinite(nextEndMs)) return 'Pick a new end date and time.';
+  if (nextEndMs === schedule.endMs) return 'That’s already the end date.';
+  if (nextEndMs < now + MIN_CAMPAIGN_END_NOTICE_MS) {
+    return 'Pick an end at least an hour from now — to stop it sooner, end the campaign now.';
+  }
+  if (nextEndMs <= schedule.startMs) return 'End date must be after the start date.';
+  if (nextEndMs - schedule.startMs > 180 * DAY_MS) return 'Campaigns can run for at most 180 days.';
+  return null;
+}
+
 export function hasDraftErrors(errors: DraftErrors): boolean {
   return Object.values(errors).some((list) => (list?.length ?? 0) > 0);
 }
@@ -603,12 +649,56 @@ export type PartnerPermission =
   | 'redeem'
   | 'sales'
   | 'settings'
-  | 'integrations';
+  | 'integrations'
+  | 'venue'
+  | 'venue.write'
+  | 'bookings'
+  | 'bookings.setup'
+  | 'payouts'
+  | 'queries'
+  | 'notifications'
+  | 'notifications.settings'
+  /** Add managers / counter staff, turn logins off, reset passwords. */
+  | 'team.write';
 
 const ROLE_PERMISSIONS: Record<PartnerRole, readonly PartnerPermission[]> = {
-  owner: ['overview', 'campaigns', 'campaigns.write', 'outlets', 'outlets.write', 'redeem', 'sales', 'settings', 'integrations'],
-  manager: ['overview', 'campaigns', 'campaigns.write', 'outlets', 'redeem', 'sales', 'settings'],
-  cashier: ['redeem', 'settings'],
+  owner: [
+    'overview',
+    'campaigns',
+    'campaigns.write',
+    'outlets',
+    'outlets.write',
+    'redeem',
+    'sales',
+    'settings',
+    'integrations',
+    'venue',
+    'venue.write',
+    'bookings',
+    'bookings.setup',
+    'payouts',
+    'queries',
+    'notifications',
+    'notifications.settings',
+    'team.write',
+  ],
+  manager: [
+    'overview',
+    'campaigns',
+    'campaigns.write',
+    'outlets',
+    'redeem',
+    'sales',
+    'settings',
+    'venue',
+    'venue.write',
+    'bookings',
+    'bookings.setup',
+    'queries',
+    'notifications',
+  ],
+  // Counter staff run the door: today's bookings at their own outlet.
+  cashier: ['redeem', 'settings', 'bookings', 'notifications'],
 };
 
 export function can(role: PartnerRole, permission: PartnerPermission): boolean {
@@ -616,13 +706,18 @@ export function can(role: PartnerRole, permission: PartnerPermission): boolean {
 }
 
 /** Portal areas that only exist for some redemption channels. */
-export type PartnerFeature = 'outlets' | 'redeem' | 'sales' | 'integrations';
+export type PartnerFeature = 'outlets' | 'redeem' | 'sales' | 'integrations' | 'venue_page' | 'bookings' | 'queries';
 
 const FEATURE_CHANNELS: Record<PartnerFeature, readonly RedemptionChannel[]> = {
   outlets: ['in_store'],
   redeem: ['in_store'],
   sales: ['online_code', 'api_booking'],
   integrations: ['online_code', 'api_booking'],
+  // Every partner has a Partner page and can get questions from groups.
+  venue_page: ['in_store', 'online_code', 'api_booking'],
+  queries: ['in_store', 'online_code', 'api_booking'],
+  // Lessgo-hosted bookings happen at outlets.
+  bookings: ['in_store'],
 };
 
 export function hasFeature(channels: readonly RedemptionChannel[], feature: PartnerFeature): boolean {
@@ -638,11 +733,15 @@ export function homePathFor(role: PartnerRole): string {
   return can(role, 'overview') ? '/partner/dashboard' : '/partner/redeem';
 }
 
-/** Only same-portal paths are honoured after sign-in (no open redirects). */
+/**
+ * Only same-portal paths are honoured after sign-in (no open redirects); a
+ * plain query string survives, so a notification's deep link
+ * (/partner/venue-bookings?booking=…) still opens after signing in again.
+ */
 export function safeNextPath(next: string | null | undefined, role: PartnerRole): string {
   if (
     next &&
-    /^\/partner\/[A-Za-z0-9/_-]+$/.test(next) &&
+    /^\/partner\/[A-Za-z0-9/_-]+(\?[A-Za-z0-9_-]+=[A-Za-z0-9_.-]*(&[A-Za-z0-9_-]+=[A-Za-z0-9_.-]*)*)?$/.test(next) &&
     !next.startsWith('/partner/login') &&
     !next.startsWith('/partner/signup')
   ) {

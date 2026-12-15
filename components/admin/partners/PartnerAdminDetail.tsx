@@ -51,6 +51,7 @@ import type {
 import CampaignReviewCard from './CampaignReviewCard';
 import CredentialReveal from './CredentialReveal';
 import PartnerChannelsCard from './PartnerChannelsCard';
+import { PartnerVenueCard } from './PartnerVenueAdmin';
 import {
   adminCard,
   adminDangerButton,
@@ -180,6 +181,7 @@ export default function PartnerAdminDetail({ partnerId }: { partnerId: string })
                     key={campaign.id}
                     item={{ campaign, partner }}
                     showPartner={false}
+                    onStale={query.reload}
                     onReviewed={(updated) => {
                       setNotice(updated.status === 'rejected' ? `Sent “${updated.headline}” back to ${partner.brandName}.` : `Approved “${updated.headline}”.`);
                       query.reload();
@@ -229,10 +231,18 @@ export default function PartnerAdminDetail({ partnerId }: { partnerId: string })
                   <li key={outlet.id} className="flex gap-2.5 text-sm">
                     <MapPin className={`mt-0.5 h-4 w-4 flex-none ${outlet.status === 'active' ? 'text-events' : 'text-ink-faint'}`} aria-hidden="true" />
                     <span>
-                      <span className="block font-semibold text-ink">
+                      <span className={`block font-semibold ${outlet.status === 'removed' ? 'text-ink-muted line-through' : 'text-ink'}`}>
                         {outlet.name}
-                        {outlet.status === 'paused' ? <span className="ml-2 text-xs font-normal text-warn">paused</span> : null}
                       </span>
+                      {outlet.status === 'paused' ? <span className="text-xs text-warn">Paused</span> : null}
+                      {outlet.status === 'removed' ? (
+                        <span
+                          className="inline-flex rounded-full bg-surface-2 px-2 py-0.5 text-[11px] font-semibold text-ink-muted"
+                          title={outlet.removedAt ? formatDateTime(outlet.removedAt) : undefined}
+                        >
+                          Removed{outlet.removedAt ? ` ${formatRelative(outlet.removedAt)}` : ''}
+                        </span>
+                      ) : null}
                       <span className="block text-xs text-ink-muted">
                         {outlet.address} · {outlet.pincode} · {describeDistrict(outlet.districtId)}
                       </span>
@@ -243,6 +253,17 @@ export default function PartnerAdminDetail({ partnerId }: { partnerId: string })
             )}
           </section>
           ) : null}
+
+          <PartnerVenueCard
+            partnerId={partner.id}
+            handle={partner.handle}
+            brandName={partner.brandName}
+            actor={actor}
+            onChanged={(message) => {
+              setNotice(message);
+              query.reload();
+            }}
+          />
         </div>
 
         <aside className="space-y-6">
@@ -495,7 +516,7 @@ function LoginsSection({
                 </p>
                 <p className="mt-0.5 text-xs text-ink-muted">
                   {login.name} · {ROLE_DETAILS[login.role].label}
-                  {login.outletId ? ` · ${detail.outlets.find((outlet) => outlet.id === login.outletId)?.name ?? 'outlet'}` : ''} ·{' '}
+                  {login.outletId ? ` · ${outletLabel(detail.outlets.find((outlet) => outlet.id === login.outletId))}` : ''} ·{' '}
                   {login.email}
                   {login.phone ? ` · ${formatIndianMobile(login.phone)}` : ''}
                 </p>
@@ -737,6 +758,12 @@ function AddLoginForm({
   );
 }
 
+/** A counter-staff login's outlet, marked when it was removed. */
+function outletLabel(outlet: AdminPartnerDetail['outlets'][number] | undefined): string {
+  if (!outlet) return 'outlet';
+  return outlet.status === 'removed' ? `${outlet.name} (removed)` : outlet.name;
+}
+
 const ACTION_LABEL: Record<PartnerAuditEntry['action'], string> = {
   'partner.onboarded': 'Onboarded',
   'partner.activated': 'Activated',
@@ -757,6 +784,14 @@ const ACTION_LABEL: Record<PartnerAuditEntry['action'], string> = {
   'integration.approved': 'Go-live approved',
   'integration.rolled_back': 'Integration sent back',
   'integration.credentials_rotated': 'Credentials rotated',
+  'venue.hidden': 'Partner page hidden',
+  'venue.unhidden': 'Partner page shown again',
+  'login.outlet_changed': 'Counter staff moved',
+  'campaign.ended': 'Campaign ended early',
+  'campaign.withdrawn': 'Withdrawn from review',
+  'campaign.end_changed': 'End date changed',
+  'outlet.updated': 'Outlet edited',
+  'outlet.removed': 'Outlet removed',
 };
 
 function ActivityList({ entries }: { entries: PartnerAuditEntry[] }) {
@@ -768,7 +803,8 @@ function ActivityList({ entries }: { entries: PartnerAuditEntry[] }) {
           <p className="text-xs text-ink-muted" title={formatDateTime(entry.at)}>
             {formatRelative(entry.at)} · {entry.actor}
           </p>
-          <p className="text-sm font-semibold text-ink">{ACTION_LABEL[entry.action]}</p>
+          {/* The offers service logs more kinds than the demo knows (bookings, alerts): show those as sent. */}
+          <p className="text-sm font-semibold text-ink">{ACTION_LABEL[entry.action] ?? entry.action}</p>
           <p className="text-xs text-ink-muted">{entry.detail}</p>
         </li>
       ))}

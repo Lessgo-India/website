@@ -27,6 +27,9 @@ function classes(variant: Variant, size: Size, className?: string) {
   return [base, variants[variant], sizes[size], className].filter(Boolean).join(' ');
 }
 
+/** The button look for a plain element, e.g. an <a> to the app's URL scheme (myapp://…). */
+export const buttonClassName = classes;
+
 type ButtonLinkProps = {
   href: string;
   variant?: Variant;

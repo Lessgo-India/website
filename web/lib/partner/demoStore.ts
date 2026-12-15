@@ -8,7 +8,8 @@
  * Persisted in localStorage and re-read when another tab writes it. Nothing
  * here runs once NEXT_PUBLIC_PARTNER_PORTAL_BACKEND=true.
  *
- * TODO(backend): delete together with dummyData.ts.
+ * TODO(backend): delete together with dummyData.ts, dummyVenues.ts and
+ * dummyNotifications.ts.
  */
 import {
   DEMO_ACCOUNTS,
@@ -27,6 +28,8 @@ import {
 import { INDIA_GEO } from './indiaGeo';
 import { channelIsLive } from './channels';
 import type { DeveloperCredentialRecords } from './developerCredentials';
+import type { DemoNotificationRecord } from './dummyNotifications';
+import type { DemoVenueRecord } from './dummyVenues';
 import { estimateAudience, normaliseTargeting, roundEstimate, type AudienceModel } from './rules';
 import type {
   OfferTargeting,
@@ -77,6 +80,10 @@ export interface DemoState {
   audit: PartnerAuditEntry[];
   /** Developer credentials generated in the portal, by partner id (absent in older saved states). */
   developerCredentials?: Record<string, DeveloperCredentialRecords>;
+  /** Partner pages and venue bookings, by partner id; seeded on first use (dummyVenues.ts). */
+  venues?: Record<string, DemoVenueRecord>;
+  /** Alert lists and inboxes, by partner id; seeded on first use (dummyNotifications.ts). */
+  notifications?: Record<string, DemoNotificationRecord>;
 }
 
 // ── Audience model ──────────────────────────────────────────────────────────

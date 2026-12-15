@@ -1,4 +1,9 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import type {
+  AdminFlightInput,
+  AdminFlightsView,
+  FlightRingRule,
+} from "../web/lib/adminFlightsApi";
 
 const now = new Date("2026-09-12T10:00:00.000Z").toISOString();
 const bugId = "66aa11bb22cc33dd44ee55ff";
@@ -15,6 +20,9 @@ interface AdminMockState {
   campaignState: string;
   requestCounts: Record<string, number>;
   passwordConfirmation?: Record<string, unknown>;
+  flights: AdminFlightsView;
+  flightSaves: Array<{ key: string; body: AdminFlightInput }>;
+  flightChecks: string[];
 }
 
 interface UserReportMock extends Record<string, unknown> {
@@ -61,6 +69,9 @@ async function mockAdminApi(page: Page): Promise<void> {
     userReport: userReport(),
     campaignState: "completed",
     requestCounts: {},
+    flights: flightsView(),
+    flightSaves: [],
+    flightChecks: [],
   };
   mockStates.set(page, state);
   await page.route("**/api/admin/**", async (route) => {
@@ -232,6 +243,51 @@ async function mockAdminApi(page: Page): Promise<void> {
         nextCursor: null,
       });
     }
+    if (path.endsWith("/gateway/flights/check")) {
+      state.flightChecks.push(new URL(route.request().url()).search);
+      return respond(route, {
+        flights: { brand_offers: true, venue_bookings: true, online_payments: false },
+        ring: "everyone",
+        region: { state: "UP", district: "UP-gautam-buddha-nagar" },
+        environment: state.flights.environment,
+        source: state.flights.source,
+        templateVersion: state.flights.templateVersion,
+      });
+    }
+    const flightKey = /\/gateway\/flights\/([a-z][a-z0-9_]+)$/.exec(path)?.[1];
+    if (flightKey && route.request().method() === "PUT") {
+      const body = route.request().postDataJSON() as AdminFlightInput;
+      state.flightSaves.push({ key: flightKey, body });
+      if (body.etag !== state.flights.etag) {
+        return respond(
+          route,
+          {
+            statusCode: 409,
+            message: "Flights changed meanwhile. Reload and try again.",
+            code: "flights_changed",
+          },
+          409,
+        );
+      }
+      state.flights = {
+        ...state.flights,
+        etag: `${state.flights.etag}-${state.flightSaves.length}`,
+        updatedAt: new Date().toISOString(),
+        updatedBy: `Admin console (9999999999): ${flightKey}`,
+        flights: state.flights.flights.map((flight) =>
+          flight.key === flightKey
+            ? {
+                ...flight,
+                enabled: body.enabled,
+                minAppVersion: body.minAppVersion,
+                rings: body.rings,
+              }
+            : flight,
+        ),
+      };
+      return respond(route, state.flights);
+    }
+    if (path.endsWith("/gateway/flights")) return respond(route, state.flights);
     return respond(route, { message: `Unhandled mock ${path}` }, 404);
   });
 }
@@ -284,6 +340,7 @@ test("every admin route fits a phone viewport", async ({ page }, testInfo) => {
     ["/admin/reports", "User Reports"],
     ["/admin/bugs", "Bug House"],
     ["/admin/notifications", "Notification Centre"],
+    ["/admin/flights", "Flights"],
     ["/admin/settings", "Settings"],
   ] as const) {
     await page.goto(path);
@@ -588,6 +645,193 @@ test("offline mode hides authenticated content and reconnects safely", async ({
   await context.setOffline(false);
   await expect(page.getByRole("heading", { name: "Operations" })).toBeVisible();
 });
+
+test("flights ask before publishing to production and keep other edits through a conflict", async ({
+  page,
+}) => {
+  const state = mockStates.get(page)!;
+  await page.goto("/admin/flights");
+  await expect(
+    page.getByRole("heading", { name: "Flights", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("Production", { exact: true })).toBeVisible();
+
+  const brand = page.getByRole("article", { name: "brand_offers" });
+  const venue = page.getByRole("article", { name: "venue_bookings" });
+  const payments = page.getByRole("article", { name: "online_payments" });
+  await expect(
+    brand.getByText("Controlled in the Firebase console", { exact: false }),
+  ).toBeVisible();
+  await expect(brand.getByText("Devs and team")).toBeVisible();
+  await expect(
+    brand.getByRole("switch", { name: "Beta (brand_offers)" }),
+  ).toBeDisabled();
+
+  const share = venue.getByLabel("Share of Everyone (venue_bookings), percent");
+  await share.fill("25");
+  await expect(
+    venue.getByText(
+      "On for Devs, Team, Beta in Gautam Buddha Nagar or Delhi, and 25% of Everyone in Gautam Buddha Nagar on 5.23.0+",
+    ),
+  ).toBeVisible();
+  await payments.getByRole("switch", { name: "Team (online_payments)" }).click();
+  await expect(payments.getByText("Unsaved changes")).toBeVisible();
+
+  // Someone else turns brand_offers and online_payments off meanwhile.
+  state.flights = {
+    ...state.flights,
+    etag: "etag-theirs",
+    flights: state.flights.flights.map((flight) =>
+      flight.key === "venue_bookings" ? flight : { ...flight, enabled: false },
+    ),
+  };
+
+  await venue.getByRole("button", { name: "Save" }).click();
+  const dialog = page.getByRole("alertdialog");
+  await expect(
+    dialog.getByRole("heading", {
+      name: "Publish venue_bookings to production?",
+    }),
+  ).toBeVisible();
+  await expect(dialog).toContainText("25% of Everyone");
+  await dialog.getByRole("button", { name: "Publish" }).click();
+
+  await expect(
+    venue.getByText("Not saved: someone else published flights meanwhile.", {
+      exact: false,
+    }),
+  ).toBeVisible();
+  await expect(brand.getByText("Off for everyone (kill switch)")).toBeVisible();
+  await expect(
+    payments.getByText("Someone else changed online_payments", {
+      exact: false,
+    }),
+  ).toBeVisible();
+  await expect(share).toHaveValue("25");
+
+  await venue.getByRole("button", { name: "Save" }).click();
+  await page
+    .getByRole("alertdialog")
+    .getByRole("button", { name: "Publish" })
+    .click();
+  await expect(
+    venue.getByText("Published to Production: users get it within a minute."),
+  ).toBeVisible();
+  await expect(venue.getByRole("button", { name: "Save" })).toBeDisabled();
+  expect(state.flightSaves.map((save) => save.body.etag)).toEqual([
+    "etag-1",
+    "etag-theirs",
+  ]);
+  expect(state.flightSaves.at(-1)).toEqual({
+    key: "venue_bookings",
+    body: {
+      etag: "etag-theirs",
+      enabled: true,
+      minAppVersion: "5.23.0",
+      rings: {
+        devs: { on: true, regions: [], percent: 100 },
+        team: { on: true, regions: [], percent: 100 },
+        beta: {
+          on: true,
+          regions: ["UP-gautam-buddha-nagar", "DL"],
+          percent: 100,
+        },
+        everyone: {
+          on: true,
+          regions: ["UP-gautam-buddha-nagar"],
+          percent: 25,
+        },
+      },
+    },
+  });
+});
+
+test("flights check what one user gets", async ({ page }) => {
+  const state = mockStates.get(page)!;
+  await page.goto("/admin/flights");
+  const card = page.getByRole("region", { name: "Check a user" });
+  await card.getByLabel("Phone or user id").fill("+91 90000 00010");
+  await card.getByLabel("App version").fill("5.23.0");
+  await card.getByLabel("Platform").selectOption("android");
+  await card.getByRole("button", { name: "Check" }).click();
+
+  await expect(card.getByText("Gautam Buddha Nagar, Uttar Pradesh", { exact: false })).toBeVisible();
+  expect(state.flightChecks).toEqual([
+    "?userId=9000000010&appVersion=5.23.0&platform=android",
+  ]);
+  const answer = card.getByRole("list", { name: "Flights for 9000000010" });
+  await expect(answer.getByRole("listitem")).toHaveCount(3);
+  await expect(
+    answer.getByRole("listitem").filter({ hasText: "online_payments" }),
+  ).toContainText("Off");
+});
+
+function flightsView(): AdminFlightsView {
+  const ring = (on: boolean, regions: string[] = [], percent = 100): FlightRingRule => ({
+    on,
+    regions,
+    percent,
+  });
+  return {
+    environment: "production",
+    source: "remote",
+    writable: true,
+    etag: "etag-1",
+    templateVersion: "12",
+    updatedAt: now,
+    updatedBy: "Admin console (9000000010): brand_offers",
+    consoleUrl:
+      "https://console.firebase.google.com/project/lessgo-mobile/config/env/firebase-server",
+    rings: { devs: ["9000000001"], team: ["9000000002"] },
+    flights: [
+      {
+        key: "brand_offers",
+        description: "Offers in Vibes: stories tray, offers and coupons",
+        enabled: true,
+        minAppVersion: null,
+        rings: {
+          devs: ring(true),
+          team: ring(true),
+          beta: ring(true),
+          everyone: ring(true),
+        },
+        controlledBy: "console",
+        customRules: [
+          { condition: "Devs and team", value: "true" },
+          { condition: "Default", value: "true" },
+        ],
+      },
+      {
+        key: "venue_bookings",
+        description: "Book Partner venues for an event",
+        enabled: true,
+        minAppVersion: "5.23.0",
+        rings: {
+          devs: ring(true),
+          team: ring(true),
+          beta: ring(true, ["UP-gautam-buddha-nagar", "DL"]),
+          everyone: ring(true, ["UP-gautam-buddha-nagar"], 10),
+        },
+        controlledBy: "page",
+        customRules: [],
+      },
+      {
+        key: "online_payments",
+        description: "Book venues that take their advance online",
+        enabled: true,
+        minAppVersion: null,
+        rings: {
+          devs: ring(true),
+          team: ring(false),
+          beta: ring(false),
+          everyone: ring(false),
+        },
+        controlledBy: "page",
+        customRules: [],
+      },
+    ],
+  };
+}
 
 function respond(route: Route, body: unknown, status = 200) {
   return route.fulfill({

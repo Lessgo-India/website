@@ -19,6 +19,7 @@ const FILTERS: { key: 'all' | CampaignStatus; label: string }[] = [
   { key: 'scheduled', label: 'Scheduled' },
   { key: 'in_review', label: 'In review' },
   { key: 'rejected', label: 'Changes needed' },
+  { key: 'draft', label: 'Withdrawn' },
   { key: 'paused', label: 'Paused' },
   { key: 'ended', label: 'Ended' },
 ];
@@ -151,6 +152,8 @@ function CampaignCard({ campaign }: { campaign: PartnerCampaign }) {
             </>
           ) : campaign.status === 'rejected' ? (
             <p className="line-clamp-2 text-xs text-down">{campaign.reviewNote}</p>
+          ) : campaign.status === 'draft' ? (
+            <p className="text-xs text-ink-muted">Withdrawn from review — edit and submit it when it’s ready.</p>
           ) : (
             <p className="text-xs text-ink-muted">≈ {formatCount(campaign.stats.reach)} people match the audience</p>
           )}

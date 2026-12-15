@@ -35,7 +35,7 @@ export async function callGateway(
   search: string,
   session: SessionPayload,
   options: {
-    method?: "GET" | "POST" | "PATCH" | "DELETE";
+    method?: "GET" | "POST" | "PUT" | "PATCH" | "DELETE";
     body?: unknown;
     formData?: FormData;
   } = {},

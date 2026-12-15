@@ -2,7 +2,10 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   buildVoucherCode,
+  campaignEndDateProblem,
   can,
+  canChangeCampaignEnd,
+  canChangeCampaignStatus,
   computeDiscount,
   estimateAudience,
   hasDraftErrors,
@@ -303,6 +306,78 @@ test('gates portal areas by channel and issues counter staff only in store', () 
   assert.equal(can('cashier', 'sales'), false);
 });
 
+test('gates the Partner page, venue bookings and queries like the offers service', () => {
+  for (const channels of [['in_store'], ['online_code'], ['api_booking']]) {
+    assert.equal(hasFeature(channels, 'venue_page'), true, channels.join());
+    assert.equal(hasFeature(channels, 'queries'), true, channels.join());
+  }
+  assert.equal(hasFeature(['in_store'], 'bookings'), true);
+  assert.equal(hasFeature(['online_code', 'api_booking'], 'bookings'), false);
+
+  for (const permission of ['venue', 'venue.write', 'bookings', 'bookings.setup', 'payouts', 'queries']) {
+    assert.equal(can('owner', permission), true, permission);
+  }
+  for (const permission of ['venue', 'venue.write', 'bookings', 'bookings.setup', 'queries']) {
+    assert.equal(can('manager', permission), true, permission);
+  }
+  assert.equal(can('manager', 'payouts'), false);
+  assert.equal(can('cashier', 'bookings'), true);
+  for (const permission of ['venue', 'venue.write', 'bookings.setup', 'payouts', 'queries']) {
+    assert.equal(can('cashier', permission), false, permission);
+  }
+});
+
+test('every login sees its own notifications; only owners choose who gets alerts', () => {
+  for (const role of ['owner', 'manager', 'cashier']) assert.equal(can(role, 'notifications'), true, role);
+  assert.equal(can('owner', 'notifications.settings'), true);
+  assert.equal(can('manager', 'notifications.settings'), false);
+  assert.equal(can('cashier', 'notifications.settings'), false);
+});
+
+test('only owners manage the team’s logins', () => {
+  assert.equal(can('owner', 'team.write'), true);
+  assert.equal(can('manager', 'team.write'), false);
+  assert.equal(can('cashier', 'team.write'), false);
+});
+
+test('pauses, resumes, ends running campaigns and withdraws ones in review', () => {
+  assert.equal(canChangeCampaignStatus('live', 'paused'), true);
+  assert.equal(canChangeCampaignStatus('paused', 'live'), true);
+  assert.equal(canChangeCampaignStatus('live', 'ended'), true);
+  assert.equal(canChangeCampaignStatus('paused', 'ended'), true);
+  assert.equal(canChangeCampaignStatus('in_review', 'draft'), true);
+  // Not started yet, over, or never approved: nothing to end.
+  assert.equal(canChangeCampaignStatus('scheduled', 'ended'), false);
+  assert.equal(canChangeCampaignStatus('ended', 'ended'), false);
+  assert.equal(canChangeCampaignStatus('rejected', 'draft'), false);
+  assert.equal(canChangeCampaignStatus('live', 'draft'), false);
+  assert.deepEqual(
+    ['draft', 'in_review', 'scheduled', 'live', 'paused', 'ended', 'rejected'].filter(canChangeCampaignEnd),
+    ['live', 'paused'],
+  );
+});
+
+test('moves a running campaign’s end within the rules', () => {
+  const hour = 60 * 60 * 1000;
+  const day = 24 * hour;
+  const now = Date.parse('2026-12-15T06:00:00.000Z');
+  const schedule = { startMs: now - 10 * day, endMs: now + 5 * day };
+  assert.equal(campaignEndDateProblem(schedule, now + 20 * day, now), null);
+  assert.equal(campaignEndDateProblem(schedule, now + 2 * hour, now), null);
+  assert.equal(
+    campaignEndDateProblem(schedule, now + 30 * 60_000, now),
+    'Pick an end at least an hour from now — to stop it sooner, end the campaign now.',
+  );
+  assert.equal(campaignEndDateProblem(schedule, now + 171 * day, now), 'Campaigns can run for at most 180 days.');
+  assert.equal(campaignEndDateProblem(schedule, schedule.endMs, now), 'That’s already the end date.');
+  assert.equal(campaignEndDateProblem(schedule, Number.NaN, now), 'Pick a new end date and time.');
+  // Never before the start.
+  assert.equal(
+    campaignEndDateProblem({ startMs: now + 3 * day, endMs: now + 9 * day }, now + 2 * day, now),
+    'End date must be after the start date.',
+  );
+});
+
 test('scopes roles and only honours same-portal redirects', () => {
   assert.equal(can('owner', 'integrations'), true);
   assert.equal(can('manager', 'integrations'), false);
@@ -317,6 +392,12 @@ test('scopes roles and only honours same-portal redirects', () => {
   assert.equal(safeNextPath('/partner/signup', 'owner'), '/partner/dashboard');
   assert.equal(safeNextPath('/partnerx', 'owner'), '/partner/dashboard');
   assert.equal(safeNextPath(null, 'cashier'), '/partner/redeem');
+  // Notification deep links keep their plain query string.
+  assert.equal(safeNextPath('/partner/venue-bookings?booking=vbk_9f2k', 'owner'), '/partner/venue-bookings?booking=vbk_9f2k');
+  assert.equal(safeNextPath('/partner/queries?query=vqy_1&view=all', 'manager'), '/partner/queries?query=vqy_1&view=all');
+  for (const next of ['/partner/queries?next=https://evil.example', '/partner/queries?query=a%2F..', '/partner/queries?', '/partner/queries?query']) {
+    assert.equal(safeNextPath(next, 'owner'), '/partner/dashboard', next);
+  }
 });
 
 test('enforces the partner password policy', () => {

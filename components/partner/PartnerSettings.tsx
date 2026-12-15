@@ -13,28 +13,26 @@ import {
   Webhook,
 } from 'lucide-react';
 import { PARTNER_PORTAL_CONFIG, PARTNER_SUPPORT_EMAIL } from '@web/lib/partner/config';
-import { formatDate, formatDateTime, formatRelative } from '@web/lib/partner/format';
-import { changePartnerPassword, listPartnerTeam, resetPartnerDemo, sendTestWebhook } from '@web/lib/partner/partnerApi';
+import { formatDate, formatDateTime } from '@web/lib/partner/format';
+import { changePartnerPassword, resetPartnerDemo, sendTestWebhook } from '@web/lib/partner/partnerApi';
 import { CHANNEL_DETAILS } from '@web/lib/partner/channels';
 import { can, newPasswordProblem } from '@web/lib/partner/rules';
-import type { PartnerRole } from '@web/lib/partner/types';
+import NotificationSettingsCard from './NotificationSettingsCard';
 import { usePartnerPwa } from './PartnerPwaProvider';
 import { useSignedInPartner } from './PartnerSessionProvider';
+import TeamCard, { ROLE_LABEL } from './PartnerTeam';
 import {
   BrandAvatar,
   Card,
   ChannelBadge,
   DemoTag,
-  ErrorNote,
   inputClass,
   labelClass,
   PageHeader,
   primaryButtonClass,
   secondaryButtonClass,
 } from './ui';
-import { usePartnerQuery } from './usePartnerQuery';
 
-const ROLE_LABEL: Record<PartnerRole, string> = { owner: 'Owner', manager: 'Manager', cashier: 'Counter staff' };
 const PLAN_LABEL = { pilot: 'Pilot', standard: 'Standard', enterprise: 'Enterprise' } as const;
 
 const SAMPLE_WEBHOOK = `POST <your webhook URL>
@@ -58,11 +56,10 @@ export default function PartnerSettings() {
   const session = useSignedInPartner();
   const { partner, user } = session;
   const showTeam = user.role !== 'cashier';
-  const team = usePartnerQuery(() => (showTeam ? listPartnerTeam(session) : Promise.resolve([])), `${partner.id}:${showTeam}`);
 
   return (
     <>
-      <PageHeader title="Settings" description="Your business profile, login and integrations." />
+      <PageHeader title="Settings" description="Your business profile, login, notifications and integrations." />
       <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
         <Card title="Business profile">
           <div className="mb-4 flex items-center gap-3">
@@ -126,42 +123,11 @@ export default function PartnerSettings() {
           <ChangePassword />
         </Card>
 
+        {can(user.role, 'notifications') ? <NotificationSettingsCard /> : null}
+
         <MobileApp />
 
-        {showTeam ? (
-          <Card title="Team logins">
-            {team.error ? <ErrorNote message={team.error} onRetry={team.reload} /> : null}
-            <ul className="divide-y divide-line">
-              {(team.data ?? []).map((member) => (
-                <li key={member.userId} className="flex items-center justify-between gap-3 py-2.5 text-sm">
-                  <span className="min-w-0">
-                    <span className="block font-semibold text-ink">
-                      {member.name}
-                      {member.userId === user.userId ? <span className="ml-2 text-xs font-normal text-ink-muted">(you)</span> : null}
-                    </span>
-                    <span className="block font-mono text-xs text-ink-muted">{member.userId}</span>
-                  </span>
-                  <span className="flex-none text-right">
-                    <span className="block text-xs font-semibold text-ink">{ROLE_LABEL[member.role]}</span>
-                    <span className="block text-xs text-ink-muted">
-                      {member.status === 'disabled'
-                        ? 'Turned off by Lessgo'
-                        : member.mustChangePassword
-                          ? 'Invite pending'
-                          : member.lastSignInAt
-                            ? `Active ${formatRelative(member.lastSignInAt)}`
-                            : 'Never signed in'}
-                    </span>
-                  </span>
-                </li>
-              ))}
-            </ul>
-            <p className="mt-4 text-xs text-ink-muted">
-              New logins (for example a cashier for a new outlet) are issued by Lessgo — email {PARTNER_SUPPORT_EMAIL} with the name,
-              role and outlet. {/* TODO(backend): self-serve invites via POST /api/partner/team. */}
-            </p>
-          </Card>
-        ) : null}
+        {showTeam ? <TeamCard /> : null}
 
         {/* POS redemption + webhooks are for in-store partners; online ones use the Integrations page. */}
         {can(user.role, 'integrations') && partner.channels.includes('in_store') ? <Integrations /> : null}

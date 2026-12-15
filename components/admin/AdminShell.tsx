@@ -7,6 +7,7 @@ import {
   BellRing,
   Bug,
   Download,
+  Flag,
   Gauge,
   Handshake,
   LogOut,
@@ -38,8 +39,15 @@ const NAVIGATION: readonly AdminNavItem[] = [
   { href: '/admin/notifications', label: 'Notifications', icon: BellRing },
   // Partner onboarding ships with the partner portal (web/lib/partner/config.ts).
   ...(PARTNER_PORTAL_CONFIG.enabled ? [{ href: '/admin/partners', label: 'Partners', icon: Handshake }] : []),
+  { href: '/admin/flights', label: 'Flights', icon: Flag },
   { href: '/admin/settings', label: 'Settings', icon: Settings },
 ];
+
+// Literal class names, so Tailwind generates them.
+const BOTTOM_NAV_COLUMNS: Record<number, string> = {
+  6: 'grid-cols-6',
+  7: 'grid-cols-7',
+};
 
 export default function AdminShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -201,7 +209,7 @@ export default function AdminShell({ children }: { children: ReactNode }) {
       <nav
         aria-label="Admin sections"
         className={`admin-bottom-nav fixed inset-x-0 bottom-0 z-50 grid border-t border-line bg-surface/95 px-2 pt-2 backdrop-blur lg:hidden ${
-          NAVIGATION.length === 6 ? 'grid-cols-6' : 'grid-cols-5'
+          BOTTOM_NAV_COLUMNS[NAVIGATION.length] ?? 'grid-cols-7'
         }`}
       >
         {NAVIGATION.map((item) => (

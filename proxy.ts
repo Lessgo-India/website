@@ -4,7 +4,7 @@ import {
   requiresNonceContentSecurityPolicy,
 } from '@web/lib/contentSecurityPolicy';
 
-/** Nonce-based CSP for the admin console and the partner portal (web/lib/contentSecurityPolicy.ts). */
+/** Nonce-based CSP for the admin console, the partner portal and the venue checkout (web/lib/contentSecurityPolicy.ts). */
 export function proxy(request: NextRequest) {
   const forwardedHost = request.headers.get('x-forwarded-host')?.split(',')[0]?.trim();
   const host = (forwardedHost || request.headers.get('host') || '')
@@ -37,5 +37,5 @@ export function proxy(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/', '/admin/:path*', '/partner/:path*'],
+  matcher: ['/', '/admin/:path*', '/partner/:path*', '/pay/:path*'],
 };

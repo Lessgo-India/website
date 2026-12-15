@@ -2,6 +2,8 @@
  * Display formatting for the partner portal: en-IN digit grouping, the Indian
  * short scale (K/L/Cr) and IST dates regardless of the browser's time zone.
  */
+import { formatClock, istMinuteOfDay, minutesToClock } from './venueRules';
+
 export { formatInr } from './rules';
 
 const IST = 'Asia/Kolkata';
@@ -22,6 +24,7 @@ const dayTime = new Intl.DateTimeFormat('en-IN', {
   hour12: true,
 });
 const weekday = new Intl.DateTimeFormat('en-IN', { timeZone: IST, weekday: 'short' });
+const weekdayDay = new Intl.DateTimeFormat('en-IN', { timeZone: IST, weekday: 'short', day: 'numeric', month: 'short' });
 
 export function formatCount(value: number): string {
   return counts.format(value);
@@ -67,6 +70,16 @@ export function formatDateTime(iso: string): string {
   return dayTime.format(new Date(iso));
 }
 
+/** IST calendar day "2026-12-19" → "Sat, 19 Dec". */
+export function formatDayLabel(day: string): string {
+  return weekdayDay.format(new Date(`${day}T12:00:00+05:30`));
+}
+
+/** ISO → "7:30 pm" / "8 pm" in IST, worded like opening hours (formatClock). */
+export function formatTimeOfDay(iso: string): string {
+  return formatClock(minutesToClock(istMinuteOfDay(Date.parse(iso))));
+}
+
 export function formatRelative(iso: string, now: number = Date.now()): string {
   const diff = new Date(iso).getTime() - now;
   const abs = Math.abs(diff);
@@ -93,6 +106,18 @@ export function fromDateInputValue(value: string, endOfDay = false): string {
   const start = Date.parse(`${value}T00:00:00.000Z`) - IST_OFFSET_MS;
   if (Number.isNaN(start)) return '';
   return new Date(endOfDay ? start + DAY_MS - 1 : start).toISOString();
+}
+
+/** ISO → "YYYY-MM-DDTHH:mm" in IST, for <input type="datetime-local">. */
+export function toDateTimeInputValue(iso: string): string {
+  return new Date(new Date(iso).getTime() + IST_OFFSET_MS).toISOString().slice(0, 16);
+}
+
+/** "YYYY-MM-DDTHH:mm[:ss]" (IST) → ISO, or '' when it isn't one. */
+export function fromDateTimeInputValue(value: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(value)) return '';
+  const at = Date.parse(`${value.length === 16 ? `${value}:00` : value}.000Z`) - IST_OFFSET_MS;
+  return Number.isNaN(at) ? '' : new Date(at).toISOString();
 }
 
 export function greeting(now: Date = new Date()): string {

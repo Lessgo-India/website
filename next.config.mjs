@@ -44,6 +44,11 @@ const nextConfig = {
         headers: [{ key: 'X-Robots-Tag', value: 'noindex, nofollow, noarchive' }],
       },
       {
+        // The venue checkout: one guest's payment hand-off, never a search result.
+        source: '/pay/:path*',
+        headers: [{ key: 'X-Robots-Tag', value: 'noindex, nofollow, noarchive' }],
+      },
+      {
         source: '/admin-sw.js',
         headers: [
           {
