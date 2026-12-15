@@ -804,6 +804,7 @@ export function dummyCampaigns(now = Date.now()): PartnerCampaign[] {
       updatedAt: iso((seed.submittedDay ?? seed.startDay) * DAY_MS, now),
       ...(seed.submittedDay !== undefined ? { submittedAt: iso(seed.submittedDay * DAY_MS, now) } : {}),
       ...(seed.reviewNote ? { reviewNote: seed.reviewNote } : {}),
+      reviewRevision: 1,
       stats: { ...(seed.stats ?? ZERO_STATS) },
     };
   });

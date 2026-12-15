@@ -454,6 +454,15 @@ test("validates partner POST bodies by shape, leaving business rules to the offe
   assert.equal(isValidAdminPostBody(review, { decision: "approve", note: "x" }), false);
   assert.equal(isValidAdminPostBody(review, { decision: "reject" }), false);
   assert.equal(isValidAdminPostBody(review, { decision: "publish" }), false);
+  assert.equal(isValidAdminPostBody(review, { decision: "approve", reviewRevision: 3 }), true);
+  assert.equal(
+    isValidAdminPostBody(review, { decision: "reject", note: "Fix the dates please.", reviewRevision: 1 }),
+    true,
+  );
+  for (const reviewRevision of [0, -1, 1.5, "2", null]) {
+    assert.equal(isValidAdminPostBody(review, { decision: "approve", reviewRevision }), false);
+  }
+  assert.equal(isValidAdminPostBody(review, { reviewRevision: 2 }), false);
 
   const approval = ["partner-applications", applicationId, "approve"];
   assert.equal(

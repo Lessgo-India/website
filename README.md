@@ -495,6 +495,57 @@ device, so **This device** offers **Send a sample notification** instead —
 shown through the service worker and opening its booking or question like a
 real alert.
 
+### Outlets, campaigns & team
+
+Partners run their own account; every change below is also checked by the
+offers service, and the portal mirrors its rules in
+[`web/lib/partner/rules.ts`](web/lib/partner/rules.ts).
+
+- **Outlets** (`/partner/outlets`; changes: owners, permission `outlets.write`):
+  **Edit** (`PUT outlets/:id`, the same checks as adding one; a new name
+  carries over to upcoming bookings, while moving the outlet — another
+  district, or the map pin more than ~10 m — is refused with 409
+  `bookings_exist` until its upcoming venue bookings are over or cancelled),
+  **Pause / Reopen**, and **Remove**. The removal dialog asks `GET
+  outlets/:id/removal` first: while active counter staff work there (→
+  **Settings → Team**) or a running campaign — in review, scheduled, live or
+  paused — has no other open outlet (→ the campaign), it explains what to do
+  instead. Otherwise it says what will happen: upcoming bookings are cancelled
+  and guests told, online advances are refunded automatically, paid UPI
+  advances become **Refund due** for the partner to refund, and campaigns that
+  list other outlets too drop it. `DELETE outlets/:id` archives the outlet
+  (`status: "removed"`: gone from the portal, the app and booking; the admin
+  partner page shows it as **Removed**) and returns what it did, with a link to
+  Venue bookings when refunds or leftover bookings need attention. Repeating it
+  is safe: it finishes a removal that was cut short.
+- **Campaigns** (permission `campaigns.write`: owners and managers): besides
+  Pause / Resume, **End now** for live or paused ones (no new claims; coupons
+  already claimed stay valid until they expire), **Change end date** for live
+  or paused ones (`PATCH campaigns/:id/schedule { endAt }` — at least an hour
+  from now and at most 180 days after the start, checked before it's sent), and
+  **Withdraw from review** (`PATCH campaigns/:id { status: "draft" }`): a
+  withdrawn campaign is shown as **Withdrawn**, and **Edit & submit** sends it
+  back to review with the wizard, like a rejected one (`PUT campaigns/:id {
+  draft }`). Scheduled campaigns can't be ended.
+- **Team** (**Settings → Team**; owners and managers see the list, owners —
+  permission `team.write` — change it): **Add login** for a manager or counter
+  staff at one outlet (`POST team`) shows the temporary password once, with a
+  copy button, the invite text and whether it was emailed. For each login other
+  than the owners and your own: **Turn off / Turn on** (turning off signs it
+  out), **Move to outlet** for counter staff, and **Reset password** (a new
+  temporary password, shown once). Counter staff can't be turned back on at a
+  removed outlet — move them first.
+
+In the admin console a campaign review is pinned to the submission on screen:
+`POST /admin/campaigns/:id/review` sends the campaign's `reviewRevision`, and
+when the partner has withdrawn and resubmitted it meanwhile (409
+`review_stale`) the card says so and reloads the campaign.
+
+Dummy mode applies the same rules to the demo data: Brew Bros' Indiranagar and
+HSR outlets have counter-staff logins, so their removal points to Team, while
+Whitefield can go (its online advances are refunded); removing Strike Zone's
+Lower Parel outlet leaves UPI advances to refund.
+
 ## 📂 Project structure
 
 ```

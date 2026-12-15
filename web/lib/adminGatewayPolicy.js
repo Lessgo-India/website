@@ -748,13 +748,23 @@ function validChannelsInput(body) {
   );
 }
 
-/** CampaignReviewDecision (POST campaigns/:id/review). */
+/**
+ * CampaignReviewDecision (POST campaigns/:id/review), with the optional
+ * reviewRevision (the PartnerCampaign.reviewRevision the admin looked at).
+ */
 function validReviewDecision(body) {
-  if (body.decision === "approve") return exactKeys(body, ["decision"]);
+  const { reviewRevision, ...decision } = body;
+  if (
+    Object.prototype.hasOwnProperty.call(body, "reviewRevision") &&
+    !(Number.isSafeInteger(reviewRevision) && reviewRevision >= 1)
+  ) {
+    return false;
+  }
+  if (decision.decision === "approve") return exactKeys(decision, ["decision"]);
   return (
-    body.decision === "reject" &&
-    exactKeys(body, ["decision", "note"]) &&
-    boundedString(body.note, 2_000)
+    decision.decision === "reject" &&
+    exactKeys(decision, ["decision", "note"]) &&
+    boundedString(decision.note, 2_000)
   );
 }
 

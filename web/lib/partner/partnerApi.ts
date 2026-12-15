@@ -23,6 +23,7 @@ import {
   type OnlineChannel,
 } from './channels';
 import { PARTNER_PORTAL_CONFIG, PARTNER_SUPPORT_EMAIL } from './config';
+import { applyTemporaryCredential, describeDispatch, mintTemporaryPassword, mobileOrUndefined } from './demoLogins';
 import {
   credentialAccepts,
   demoPause as pause,
@@ -57,18 +58,22 @@ import {
   demoSetupProblems,
   demoVenueRecordFor,
   fitsGrid,
-  paymentAfterEnd,
+  partnerCloseDemoBooking,
   slotHasRoom,
-  startDemoRefund,
+  upcomingDemoBookings,
   type DemoVenueBooking,
   type DemoVenueRecord,
 } from './dummyVenues';
-import { getGeoDistrict, isPincodeInState, stateCodeOfDistrict } from './indiaGeo';
+import { getGeoDistrict, isPincodeInState, normalisePincode, stateCodeOfDistrict } from './indiaGeo';
 import { normaliseMobile, onlinePaymentsStartProblems } from './onlinePayments';
+import { baseUserId, isValidEmail, isValidIndianMobile, uniqueUserId } from './onboarding';
 import { partnerMediaError, type PartnerMediaKind, type PartnerMediaUpload } from './partnerMedia';
 import { DEFAULT_ANALYTICS_DAYS, MAX_ANALYTICS_DAYS, venueAnalytics } from './venueAnalytics';
 import {
+  campaignEndDateProblem,
   can,
+  canChangeCampaignEnd,
+  canChangeCampaignStatus,
   computeDiscount,
   hasDraftErrors,
   hasFeature,
@@ -81,6 +86,7 @@ import {
   type CampaignDraft,
   type DraftErrors,
   type DraftStep,
+  type PartnerCampaignStatusChange,
   type PartnerFeature,
   type PartnerPermission,
 } from './rules';
@@ -93,9 +99,13 @@ import type {
   DeveloperCredentials,
   DeveloperCredentialType,
   IntegrationTestRun,
+  IssuedCredential,
   OfferTargeting,
   OnlinePaymentsStartInput,
   OnlinePaymentsView,
+  OutletRemovalBlocker,
+  OutletRemovalCheck,
+  OutletRemovalResult,
   PartnerAccount,
   PartnerBookingActionInput,
   PartnerBookingSetupOutlet,
@@ -118,6 +128,8 @@ import type {
   PartnerVoucherLookup,
   RedemptionChannel,
   RevealedCredential,
+  TeamLoginInput,
+  TeamLoginPatch,
   VenueAnalytics,
   VenueAvailability,
   VenueBookingSetup,
@@ -738,7 +750,8 @@ function campaignFields(draft: CampaignDraft) {
  *     → 201 PartnerCampaign { status: "in_review" } (the same key again → that campaign)
  *     | 422 { code: "validation", details: DraftErrors }
  *   PUT /api/partner/campaigns/:id { draft }   (resubmission)
- *     → 200 PartnerCampaign { status: "in_review" } | 409 unless "rejected" | 422
+ *     → 200 PartnerCampaign { status: "in_review" } | 409 unless "rejected" or
+ *     "draft" (withdrawn from review) | 422
  *   An admin approves it in the Admin portal (→ "scheduled"/"live"). From
  *   then on the offers service's distribution engine matches users against
  *   `targeting` (home location + age/gender) for GET /offers/tray, and mints
@@ -764,7 +777,9 @@ export async function submitPartnerCampaign(
     throw new PartnerApiError('Fix the highlighted steps and submit again.', 422, 'validation', errors);
   }
   const ownOutletIds = new Set(
-    state.outlets.filter((candidate) => candidate.partnerId === session.partner.id).map((candidate) => candidate.id),
+    state.outlets
+      .filter((candidate) => candidate.partnerId === session.partner.id && candidate.status !== 'removed')
+      .map((candidate) => candidate.id),
   );
   if (draft.outletIds.some((id) => !ownOutletIds.has(id))) {
     throw new PartnerApiError('One of the selected outlets no longer exists.', 422, 'validation');
@@ -778,10 +793,17 @@ export async function submitPartnerCampaign(
       (candidate) => candidate.id === options.resubmitOf && candidate.partnerId === session.partner.id,
     );
     if (!rejected) throw new PartnerApiError('Campaign not found.', 404, 'not_found');
-    if (rejected.status !== 'rejected') {
-      throw new PartnerApiError('Only campaigns that need changes can be resubmitted.', 409, 'invalid_state');
+    // Rejected ones, or drafts withdrawn from review.
+    if (rejected.status !== 'rejected' && rejected.status !== 'draft') {
+      throw new PartnerApiError('Only campaigns that need changes or were withdrawn can be resubmitted.', 409, 'invalid_state');
     }
-    Object.assign(rejected, fields, { status: 'in_review', updatedAt: now, submittedAt: now });
+    Object.assign(rejected, fields, {
+      status: 'in_review',
+      updatedAt: now,
+      submittedAt: now,
+      // A new submission: an admin decision on the previous one is refused (409 review_stale).
+      reviewRevision: (rejected.reviewRevision ?? 0) + 1,
+    });
     if (!fields.online) delete rejected.online;
     if (!fields.booking) delete rejected.booking;
     delete rejected.reviewNote;
@@ -804,6 +826,7 @@ export async function submitPartnerCampaign(
     createdAt: now,
     updatedAt: now,
     submittedAt: now,
+    reviewRevision: 1,
     stats: { ...zeroStats(), reach: estimateReach(fields.targeting) },
   };
   if (!campaign.online) delete campaign.online;
@@ -819,55 +842,134 @@ export async function submitPartnerCampaign(
   return campaign;
 }
 
-/**
- * Pause or resume a live campaign. Paused campaigns leave the tray at once;
- * vouchers already claimed stay valid until they expire.
- *
- * BACKEND: PATCH /api/partner/campaigns/:id { status: "paused" | "live" }
- *   → 409 channel_not_live when resuming a campaign whose online channel
- *   Lessgo has taken offline (or not approved yet) — only Lessgo can undo that.
- */
-export async function setCampaignPaused(
-  session: PartnerSession,
-  campaignId: string,
-  paused: boolean,
-): Promise<PartnerCampaign> {
-  if (backendEnabled()) {
-    return bff<PartnerCampaign>('PATCH', `/campaigns/${encodeURIComponent(campaignId)}`, {
-      status: paused ? 'paused' : 'live',
-    });
-  }
+/** DUMMY: the offers service's wording when a status change isn't possible. */
+const STATUS_CHANGE_VERB: Record<PartnerCampaignStatusChange, string> = {
+  paused: 'paused',
+  live: 'resumed',
+  ended: 'ended',
+  draft: 'withdrawn from review',
+};
 
-  await pause();
-  const state = store();
+/** DUMMY: one of the partner's campaigns, for a login that may change campaigns. */
+function writableCampaign(session: PartnerSession, state: DemoState, campaignId: string): PartnerCampaign {
+  if (!can(session.user.role, 'campaigns.write')) {
+    throw new PartnerApiError(PERMISSION_DENIED['campaigns.write'] ?? 'This login can’t do that.', 403, 'forbidden');
+  }
   const campaign = state.campaigns.find(
     (candidate) => candidate.id === campaignId && candidate.partnerId === session.partner.id,
   );
   if (!campaign) throw new PartnerApiError('Campaign not found.', 404, 'not_found');
-  if (campaign.status !== (paused ? 'live' : 'paused')) {
-    throw new PartnerApiError(`A ${campaign.status.replace('_', ' ')} campaign can’t be ${paused ? 'paused' : 'resumed'}.`, 409, 'invalid_state');
+  return campaign;
+}
+
+/**
+ * Pause or resume a running campaign, end it now, or withdraw it from review.
+ * Paused and ended campaigns leave the tray at once and nobody can claim new
+ * vouchers; vouchers already claimed stay valid until they expire. A
+ * withdrawn campaign is an editable draft again: edit and submit it like a
+ * rejected one (submitPartnerCampaign with `resubmitOf`). Scheduled
+ * campaigns can't be ended.
+ *
+ * BACKEND: PATCH /api/partner/campaigns/:id { status: "paused" | "live" | "ended" | "draft" }
+ *   → PartnerCampaign (ending early moves schedule.endAt to now)
+ *   | 409 invalid_state (not from its current status, rules.ts PARTNER_CAMPAIGN_TRANSITIONS)
+ *   | 409 channel_not_live when resuming a campaign whose online channel
+ *   Lessgo has taken offline (or not approved yet) — only Lessgo can undo that.
+ */
+export async function setCampaignStatus(
+  session: PartnerSession,
+  campaignId: string,
+  status: PartnerCampaignStatusChange,
+): Promise<PartnerCampaign> {
+  if (backendEnabled()) {
+    return bff<PartnerCampaign>('PATCH', `/campaigns/${encodeURIComponent(campaignId)}`, { status });
   }
-  if (!paused && !channelIsLive(partnerById(session.partner.id, state), campaign.channel)) {
+
+  await pause();
+  const state = store();
+  const campaign = writableCampaign(session, state, campaignId);
+  if (!canChangeCampaignStatus(campaign.status, status)) {
+    throw new PartnerApiError(
+      `A ${campaign.status.replace('_', ' ')} campaign can’t be ${STATUS_CHANGE_VERB[status]}.`,
+      409,
+      'invalid_state',
+    );
+  }
+  if (status === 'live' && !channelIsLive(partnerById(session.partner.id, state), campaign.channel)) {
     throw new PartnerApiError(
       'Lessgo has taken this channel offline. It can be resumed once the connection is live again (Integrations).',
       409,
       'channel_not_live',
     );
   }
-  campaign.status = paused ? 'paused' : 'live';
+  const now = new Date().toISOString();
+  // Ended early: the dates show when it really stopped.
+  if (status === 'ended' && campaign.schedule.endAt > now) campaign.schedule = { ...campaign.schedule, endAt: now };
+  campaign.status = status;
+  campaign.updatedAt = now;
+  if (status === 'ended' || status === 'draft') {
+    recordAudit(state, {
+      partnerId: session.partner.id,
+      actor: session.user.userId,
+      action: status === 'ended' ? 'campaign.ended' : 'campaign.withdrawn',
+      detail:
+        status === 'ended'
+          ? `Ended “${campaign.headline}” early; coupons already claimed stay valid until they expire.`
+          : `Withdrew “${campaign.headline}” from review.`,
+    });
+  }
+  persist(state);
+  return campaign;
+}
+
+/**
+ * Move a live or paused campaign's end — at least an hour from now, at most
+ * 180 days after the start (rules.ts campaignEndDateProblem). To stop it
+ * sooner, end it now (setCampaignStatus "ended").
+ *
+ * BACKEND: PATCH /api/partner/campaigns/:id/schedule { endAt } (ISO)
+ *   → PartnerCampaign | 422 validation (the campaignEndDateProblem message)
+ *   | 409 invalid_state (not live or paused).
+ */
+export async function changeCampaignEndDate(session: PartnerSession, campaignId: string, endAt: string): Promise<PartnerCampaign> {
+  if (backendEnabled()) {
+    return bff<PartnerCampaign>('PATCH', `/campaigns/${encodeURIComponent(campaignId)}/schedule`, { endAt });
+  }
+
+  await pause();
+  const state = store();
+  const campaign = writableCampaign(session, state, campaignId);
+  if (!canChangeCampaignEnd(campaign.status)) {
+    throw new PartnerApiError('Only a live or paused campaign’s end date can be changed.', 409, 'invalid_state');
+  }
+  const nextEndMs = Date.parse(endAt);
+  const problem = campaignEndDateProblem(
+    { startMs: Date.parse(campaign.schedule.startAt), endMs: Date.parse(campaign.schedule.endAt) },
+    nextEndMs,
+    Date.now(),
+  );
+  if (problem) throw new PartnerApiError(problem, 422, 'validation');
+  const previous = campaign.schedule.endAt;
+  campaign.schedule = { ...campaign.schedule, endAt: new Date(nextEndMs).toISOString() };
   campaign.updatedAt = new Date().toISOString();
+  recordAudit(state, {
+    partnerId: session.partner.id,
+    actor: session.user.userId,
+    action: 'campaign.end_changed',
+    detail: `Moved the end of “${campaign.headline}” from ${previous} to ${campaign.schedule.endAt}.`,
+  });
   persist(state);
   return campaign;
 }
 
 // ── Outlets ─────────────────────────────────────────────────────────────────
 
-/** BACKEND: GET /api/partner/outlets → { outlets: PartnerOutlet[] } */
+/** BACKEND: GET /api/partner/outlets → { outlets: PartnerOutlet[] } (removed ones never come back). */
 export async function listPartnerOutlets(session: PartnerSession): Promise<PartnerOutlet[]> {
   if (backendEnabled()) return (await bff<{ outlets: PartnerOutlet[] }>('GET', '/outlets')).outlets;
 
   await pause(250);
-  return store().outlets.filter((candidate) => candidate.partnerId === session.partner.id);
+  return store().outlets.filter((candidate) => candidate.partnerId === session.partner.id && candidate.status !== 'removed');
 }
 
 export interface OutletInput {
@@ -941,21 +1043,247 @@ export async function createPartnerOutlet(session: PartnerSession, input: Outlet
   return created;
 }
 
-/** BACKEND: PATCH /api/partner/outlets/:id { status } */
+/** DUMMY: one of the partner's outlets (not removed), for a login that may change outlets. */
+function writableOutlet(session: PartnerSession, state: DemoState, outletId: string) {
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'outlets.write', 'outlets');
+  const outlet = state.outlets.find(
+    (candidate) => candidate.id === outletId && candidate.partnerId === account.id && candidate.status !== 'removed',
+  );
+  if (!outlet) throw new PartnerApiError('Outlet not found.', 404, 'not_found');
+  return { account, outlet };
+}
+
+/**
+ * Edit an outlet: every field, with the same checks as adding one. Moving it
+ * — another district, or the map pin more than ~10 m away — waits until its
+ * upcoming venue bookings are over or cancelled; a new name carries over to
+ * them.
+ *
+ * BACKEND: PUT /api/partner/outlets/:id { OutletInput } → PartnerOutlet
+ *   | 422 validation | 404 | 409 bookings_exist, details { refs } (show the message).
+ */
+export async function updatePartnerOutlet(session: PartnerSession, outletId: string, input: OutletInput): Promise<PartnerOutlet> {
+  if (backendEnabled()) return bff<PartnerOutlet>('PUT', `/outlets/${encodeURIComponent(outletId)}`, input);
+
+  await pause(450);
+  const problem = outletProblem(input);
+  if (problem) throw new PartnerApiError(problem, 422, 'validation');
+  const state = store();
+  const { account, outlet } = writableOutlet(session, state, outletId);
+  const [lat, lng] = outlet.coordinates;
+  const moved =
+    outlet.districtId !== input.districtId ||
+    Math.abs(lat - input.coordinates[0]) > 1e-4 ||
+    Math.abs(lng - input.coordinates[1]) > 1e-4;
+  const upcoming = upcomingDemoBookings(venueRecord(state, account).bookings, outletId, Date.now());
+  if (moved && upcoming.length > 0) {
+    const refs = upcoming.slice(0, 20).map((booking) => booking.ref);
+    throw new PartnerApiError(
+      `Guests have upcoming bookings here (${refs.join(', ')}). You can move the outlet once they’re over, or after cancelling them.`,
+      409,
+      'bookings_exist',
+      undefined,
+      { refs },
+    );
+  }
+  const name = input.name.trim();
+  const previousName = outlet.name;
+  // Upcoming bookings show the outlet's current name.
+  if (name !== previousName) for (const booking of upcoming) booking.outletName = name;
+  Object.assign(outlet, {
+    name,
+    address: input.address.trim(),
+    pincode: normalisePincode(input.pincode),
+    stateCode: input.stateCode,
+    districtId: input.districtId,
+    coordinates: [input.coordinates[0], input.coordinates[1]],
+  });
+  recordAudit(state, {
+    partnerId: account.id,
+    actor: session.user.userId,
+    action: 'outlet.updated',
+    detail: name === previousName ? `Edited outlet “${name}”.` : `Edited outlet “${previousName}” (now “${name}”).`,
+  });
+  persist(state);
+  return { ...outlet, coordinates: [outlet.coordinates[0], outlet.coordinates[1]] };
+}
+
+/** BACKEND: PATCH /api/partner/outlets/:id { status: "active" | "paused" } → PartnerOutlet */
 export async function setOutletStatus(
   session: PartnerSession,
   outletId: string,
-  status: PartnerOutlet['status'],
+  status: Exclude<PartnerOutlet['status'], 'removed'>,
 ): Promise<PartnerOutlet> {
   if (backendEnabled()) return bff<PartnerOutlet>('PATCH', `/outlets/${encodeURIComponent(outletId)}`, { status });
 
   await pause(250);
   const state = store();
-  const found = state.outlets.find((candidate) => candidate.id === outletId && candidate.partnerId === session.partner.id);
+  const found = state.outlets.find(
+    (candidate) => candidate.id === outletId && candidate.partnerId === session.partner.id && candidate.status !== 'removed',
+  );
   if (!found) throw new PartnerApiError('Outlet not found.', 404, 'not_found');
   found.status = status;
   persist(state);
   return found;
+}
+
+/** Campaigns still running (or about to): an outlet they list matters. */
+const RUNNING_CAMPAIGN_STATUSES: readonly PartnerCampaign['status'][] = ['in_review', 'scheduled', 'live', 'paused'];
+/** Not over yet: a removed outlet is taken off these when they list other outlets too. */
+const OPEN_CAMPAIGN_STATUSES: readonly PartnerCampaign['status'][] = [...RUNNING_CAMPAIGN_STATUSES, 'draft', 'rejected'];
+const OUTLET_REMOVAL_REASON = 'The venue closed this outlet.';
+
+/** DUMMY: the offers service's reasons an outlet can't be removed yet. */
+function demoOutletBlockers(state: DemoState, outlet: PartnerOutlet): OutletRemovalBlocker[] {
+  const staff = state.users.filter(
+    (member) =>
+      member.partnerId === outlet.partnerId &&
+      member.role === 'cashier' &&
+      member.outletId === outlet.id &&
+      state.credentials[member.userId]?.status === 'active',
+  );
+  // Running campaigns listing it and no other outlet that's still open.
+  const open = new Set(
+    state.outlets
+      .filter((candidate) => candidate.partnerId === outlet.partnerId && candidate.status !== 'removed')
+      .map((candidate) => candidate.id),
+  );
+  const onlyHere = state.campaigns.filter(
+    (campaign) =>
+      campaign.partnerId === outlet.partnerId &&
+      RUNNING_CAMPAIGN_STATUSES.includes(campaign.status) &&
+      campaign.outletIds.includes(outlet.id) &&
+      !campaign.outletIds.some((id) => id !== outlet.id && open.has(id)),
+  );
+  const blockers: OutletRemovalBlocker[] = [];
+  if (staff.length > 0) {
+    blockers.push({
+      code: 'staff_assigned',
+      message: `Counter staff work at “${outlet.name}” (${staff.map((member) => member.userId).join(', ')}). Move them to another outlet or turn their logins off under Team first.`,
+      userIds: staff.map((member) => member.userId),
+    });
+  }
+  if (onlyHere.length > 0) {
+    const first = onlyHere[0];
+    const action =
+      first.status === 'in_review'
+        ? 'withdraw it from review'
+        : first.status === 'scheduled'
+          ? 'wait until it starts and end it, or ask Lessgo to cancel it'
+          : 'end it';
+    blockers.push({
+      code: 'only_campaign_outlet',
+      message: `“${first.headline}” runs only at this outlet — ${action} first${onlyHere.length > 1 ? ` (and ${onlyHere.length - 1} more)` : ''}.`,
+      campaignIds: onlyHere.map((campaign) => campaign.id),
+    });
+  }
+  return blockers;
+}
+
+/** DUMMY: running campaigns that list the outlet and others too (removing it takes it off them). */
+function campaignsSharing(state: DemoState, outlet: PartnerOutlet, statuses: readonly PartnerCampaign['status'][]): PartnerCampaign[] {
+  return state.campaigns.filter(
+    (campaign) =>
+      campaign.partnerId === outlet.partnerId &&
+      statuses.includes(campaign.status) &&
+      campaign.outletIds.length > 1 &&
+      campaign.outletIds.includes(outlet.id),
+  );
+}
+
+/** UPI advances already paid on these bookings: refunded by the partner by hand. */
+const upiAdvancesPaid = (bookings: readonly DemoVenueBooking[]) =>
+  bookings.filter(
+    (booking) => booking.payment.mode === 'upi_prepay' && (booking.payment.status === 'submitted' || booking.payment.status === 'verified'),
+  ).length;
+
+/**
+ * What removing the outlet would do — or, in `blockers`, why it can't be
+ * removed yet: counter staff still work there (move them or turn their logins
+ * off under Team), or a running campaign has no other open outlet (end it, or
+ * withdraw it from review).
+ *
+ * BACKEND: GET /api/partner/outlets/:id/removal → OutletRemovalCheck (owners: outlets.write)
+ */
+export async function getOutletRemovalCheck(session: PartnerSession, outletId: string): Promise<OutletRemovalCheck> {
+  if (backendEnabled()) return bff<OutletRemovalCheck>('GET', `/outlets/${encodeURIComponent(outletId)}/removal`);
+
+  await pause(300);
+  const state = store();
+  const { account, outlet } = writableOutlet(session, state, outletId);
+  const upcoming = upcomingDemoBookings(venueRecord(state, account).bookings, outletId, Date.now());
+  return {
+    blockers: demoOutletBlockers(state, outlet),
+    upcomingBookings: upcoming.length,
+    upiAdvancesToRefund: upiAdvancesPaid(upcoming),
+    campaigns: campaignsSharing(state, outlet, RUNNING_CAMPAIGN_STATUSES).map((campaign) => ({
+      id: campaign.id,
+      headline: campaign.headline,
+    })),
+  };
+}
+
+/**
+ * Remove an outlet. It's archived — bookings, redemptions and reports keep
+ * it, but groups can't pick or book it and it leaves the portal — its
+ * upcoming bookings are declined or cancelled (guests are told; online
+ * advances are refunded automatically, UPI advances become "refund due" for
+ * the partner to refund by hand), campaigns that list other outlets too drop
+ * it, and its booking setup is switched off. Safe to repeat: on an outlet
+ * already removed it finishes whatever a removal cut short and returns the
+ * same kind of result.
+ *
+ * BACKEND: DELETE /api/partner/outlets/:id → OutletRemovalResult
+ *   | 409 outlet_in_use, details { blockers } (see getOutletRemovalCheck) | 404.
+ */
+export async function removePartnerOutlet(session: PartnerSession, outletId: string): Promise<OutletRemovalResult> {
+  if (backendEnabled()) return bff<OutletRemovalResult>('DELETE', `/outlets/${encodeURIComponent(outletId)}`);
+
+  await pause(500);
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'outlets.write', 'outlets');
+  // Removed ones too: repeating a removal finishes it.
+  const outlet = state.outlets.find((candidate) => candidate.id === outletId && candidate.partnerId === account.id);
+  if (!outlet) throw new PartnerApiError('Outlet not found.', 404, 'not_found');
+  const resumed = outlet.status === 'removed';
+  const now = new Date().toISOString();
+  if (!resumed) {
+    const blockers = demoOutletBlockers(state, outlet);
+    if (blockers.length > 0) throw new PartnerApiError(blockers[0].message, 409, 'outlet_in_use', undefined, { blockers });
+    outlet.status = 'removed';
+    outlet.removedAt = now;
+  }
+  const record = venueRecord(state, account);
+  const upcoming = upcomingDemoBookings(record.bookings, outletId, Date.parse(now));
+  for (const booking of upcoming) {
+    partnerCloseDemoBooking(booking, booking.status === 'pending' ? 'declined' : 'cancelled', OUTLET_REMOVAL_REASON, now);
+  }
+  const upiAdvancesToRefund = upcoming.filter(
+    (booking) => booking.payment.mode === 'upi_prepay' && booking.payment.status === 'refund_due',
+  ).length;
+  for (const campaign of campaignsSharing(state, outlet, OPEN_CAMPAIGN_STATUSES)) {
+    campaign.outletIds = campaign.outletIds.filter((id) => id !== outletId);
+    campaign.updatedAt = now;
+  }
+  const setup = record.setups[outletId];
+  if (setup) {
+    setup.enabled = false;
+    setup.updatedAt = now;
+  }
+  if (!resumed || upcoming.length > 0) {
+    recordAudit(state, {
+      partnerId: account.id,
+      actor: session.user.userId,
+      action: 'outlet.removed',
+      detail: `${resumed ? 'Finished removing' : 'Removed'} outlet “${outlet.name}”${
+        upcoming.length > 0 ? `; cancelled ${upcoming.length} upcoming booking${upcoming.length === 1 ? '' : 's'}` : ''
+      }.`,
+    });
+  }
+  persist(state);
+  return { outlet: { ...outlet }, cancelledBookings: upcoming.length, upiAdvancesToRefund, needsAttention: [] };
 }
 
 // ── Redemption ──────────────────────────────────────────────────────────────
@@ -1062,7 +1390,8 @@ export async function redeemVoucher(
   const requestedOutletId = session.user.role === 'cashier' ? session.user.outletId : request.outletId;
   const outlet = requestedOutletId
     ? state.outlets.find(
-        (candidate) => candidate.id === requestedOutletId && candidate.partnerId === session.partner.id,
+        (candidate) =>
+          candidate.id === requestedOutletId && candidate.partnerId === session.partner.id && candidate.status !== 'removed',
       )
     : undefined;
   if (campaign.outletIds.length > 0 && (!outlet || !campaign.outletIds.includes(outlet.id))) {
@@ -1149,12 +1478,14 @@ export function demoVouchersFor(session: PartnerSession): (DemoVoucher & { qrPay
 
 // ── Team & integrations ─────────────────────────────────────────────────────
 
+const ROLE_ORDER: Record<PartnerUser['role'], number> = { owner: 0, manager: 1, cashier: 2 };
+
 /**
- * Everyone who can sign in for this partner, with their email and mobile.
+ * Everyone who can sign in for this partner, with their email and mobile:
+ * owners, managers, counter staff, then by user ID.
  *
  * BACKEND: GET /api/partner/team → { members: PartnerLogin[] } for owners
- *   and managers; 403 forbidden for cashiers (new logins are issued by
- *   Lessgo admins — Admin → Partners).
+ *   and managers; 403 forbidden for cashiers.
  */
 export async function listPartnerTeam(session: PartnerSession): Promise<PartnerLogin[]> {
   if (backendEnabled()) return (await bff<{ members: PartnerLogin[] }>('GET', '/team')).members;
@@ -1166,7 +1497,186 @@ export async function listPartnerTeam(session: PartnerSession): Promise<PartnerL
   const state = store();
   return state.users
     .filter((member) => member.partnerId === session.partner.id)
-    .map((member) => toPartnerLogin(member, state.credentials[member.userId]));
+    .map((member) => toPartnerLogin(member, state.credentials[member.userId]))
+    .sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role] || a.userId.localeCompare(b.userId));
+}
+
+/** DUMMY: the owner-only team guard. */
+function teamWriter(session: PartnerSession, state: DemoState): PartnerAccount {
+  if (!can(session.user.role, 'team.write')) {
+    throw new PartnerApiError(PERMISSION_DENIED['team.write'] ?? 'This login can’t do that.', 403, 'forbidden');
+  }
+  return partnerById(session.partner.id, state);
+}
+
+/** DUMMY: a manager / counter-staff login of this partner other than the caller's. */
+function staffLogin(session: PartnerSession, state: DemoState, userId: string): PartnerUser {
+  if (userId === session.user.userId) {
+    throw new PartnerApiError('You can’t change your own login here — use Change password.', 409, 'invalid_state');
+  }
+  const user = state.users.find((candidate) => candidate.userId === userId && candidate.partnerId === session.partner.id);
+  if (!user || !state.credentials[userId]) throw new PartnerApiError('Login not found.', 404, 'not_found');
+  if (user.role === 'owner') throw new PartnerApiError('Owner logins are managed by Lessgo — contact support.', 403, 'forbidden');
+  return user;
+}
+
+/**
+ * Add a manager or counter staff (for one open outlet). The temporary
+ * password comes back once — show it, it can't be fetched again — and is
+ * emailed to them; they choose their own password at first sign-in.
+ *
+ * DUMMY: the email is marked queued; nothing leaves the browser.
+ * BACKEND: POST /api/partner/team { name, email, phone?, role, outletId? }
+ *   → 201 { login: PartnerLogin, credential: IssuedCredential } (owners: team.write)
+ *   | 422 validation (name, email, mobile, outlet) — the admin console's rules.
+ */
+export async function addTeamLogin(
+  session: PartnerSession,
+  input: TeamLoginInput,
+): Promise<{ login: PartnerLogin; credential: IssuedCredential }> {
+  if (backendEnabled()) return bff<{ login: PartnerLogin; credential: IssuedCredential }>('POST', '/team', input);
+
+  await pause(450);
+  // Hash first: from the store read on, everything stays synchronous.
+  const minted = await mintTemporaryPassword();
+  const state = store();
+  const account = teamWriter(session, state);
+  if (input.role !== 'manager' && input.role !== 'cashier') throw new PartnerApiError('Pick a role.', 422, 'validation');
+  if (input.role === 'cashier' && !account.channels.includes('in_store')) {
+    throw new PartnerApiError('Counter-staff logins are only for partners whose groups redeem in store.', 422, 'validation');
+  }
+  if (input.name.trim().length < 2) throw new PartnerApiError('Add the person’s name.', 422, 'validation');
+  if (!isValidEmail(input.email)) throw new PartnerApiError('Enter a valid email address.', 422, 'validation');
+  // The mobile is stored on the login, so a typo is rejected.
+  if (input.phone?.trim() && !isValidIndianMobile(input.phone)) {
+    throw new PartnerApiError('Enter a 10-digit Indian mobile number.', 422, 'validation');
+  }
+  const outlet =
+    input.role === 'cashier'
+      ? state.outlets.find(
+          (candidate) => candidate.id === input.outletId && candidate.partnerId === account.id && candidate.status === 'active',
+        )
+      : undefined;
+  if (input.role === 'cashier' && !outlet) throw new PartnerApiError('Pick the outlet this cashier works at.', 422, 'validation');
+  const phone = mobileOrUndefined(input.phone);
+  const user: PartnerUser = {
+    userId: uniqueUserId(baseUserId(account.handle, input.role, outlet?.name), new Set(state.users.map((member) => member.userId))),
+    partnerId: account.id,
+    name: input.name.trim(),
+    email: input.email.trim().toLowerCase(),
+    ...(phone ? { phone } : {}),
+    role: input.role,
+    ...(outlet ? { outletId: outlet.id } : {}),
+  };
+  state.users.push(user);
+  const credential = applyTemporaryCredential(state, user, minted, { email: true });
+  recordAudit(state, {
+    partnerId: account.id,
+    actor: session.user.userId,
+    action: 'login.issued',
+    detail: `Issued ${user.userId} (${user.role}${outlet ? `, ${outlet.name}` : ''}); ${describeDispatch(credential)}.`,
+  });
+  persist(state);
+  return { login: toPartnerLogin(user, state.credentials[user.userId]), credential };
+}
+
+/**
+ * Turn a manager's or counter staff's login off (signs them out at once) or
+ * back on, and move counter staff to another open outlet. Owner logins and
+ * your own login can't be changed here; counter staff whose outlet was
+ * removed are moved before they can be turned back on.
+ *
+ * DUMMY: checks everything before changing anything.
+ * BACKEND: PATCH /api/partner/team/:userId { status?, outletId? } → PartnerLogin
+ *   | 403 (owner logins) | 409 invalid_state (your own login; a removed outlet)
+ *   | 422 validation (not counter staff; not an open outlet).
+ */
+export async function updateTeamLogin(session: PartnerSession, userId: string, patch: TeamLoginPatch): Promise<PartnerLogin> {
+  if (backendEnabled()) return bff<PartnerLogin>('PATCH', `/team/${encodeURIComponent(userId)}`, patch);
+
+  await pause(300);
+  const state = store();
+  const account = teamWriter(session, state);
+  const user = staffLogin(session, state, userId);
+  if (!patch.status && !patch.outletId) throw new PartnerApiError('Send status and/or outletId.', 400, 'invalid_input');
+  const credential = state.credentials[userId];
+  const moveTo =
+    patch.outletId !== undefined && patch.outletId !== user.outletId
+      ? state.outlets.find(
+          (candidate) => candidate.id === patch.outletId && candidate.partnerId === account.id && candidate.status === 'active',
+        )
+      : undefined;
+  if (patch.outletId !== undefined && patch.outletId !== user.outletId) {
+    if (user.role !== 'cashier') throw new PartnerApiError('Only counter staff work at one outlet.', 422, 'validation');
+    if (!moveTo) throw new PartnerApiError('Pick an open outlet.', 422, 'validation');
+  }
+  const turningOn = patch.status === 'active' && credential.status !== 'active';
+  if (turningOn && user.role === 'cashier') {
+    if (!account.channels.includes('in_store')) {
+      throw new PartnerApiError('Counter-staff logins only work for partners that redeem in store.', 409, 'invalid_state');
+    }
+    const outletId = moveTo?.id ?? user.outletId;
+    const outlet = state.outlets.find((candidate) => candidate.id === outletId && candidate.partnerId === account.id);
+    if (outletId && (!outlet || outlet.status === 'removed')) {
+      throw new PartnerApiError(
+        'This counter-staff login’s outlet was removed. Move it to another outlet first.',
+        409,
+        'invalid_state',
+      );
+    }
+  }
+  if (moveTo) {
+    user.outletId = moveTo.id;
+    recordAudit(state, {
+      partnerId: account.id,
+      actor: session.user.userId,
+      action: 'login.outlet_changed',
+      detail: `Moved ${userId} to “${moveTo.name}”.`,
+    });
+  }
+  if (patch.status !== undefined && patch.status !== credential.status) {
+    credential.status = patch.status;
+    if (patch.status === 'disabled') credential.sessionsRevokedAt = new Date().toISOString();
+    recordAudit(state, {
+      partnerId: account.id,
+      actor: session.user.userId,
+      action: patch.status === 'disabled' ? 'login.disabled' : 'login.enabled',
+      detail: `${patch.status === 'disabled' ? 'Turned off' : 'Turned on'} ${userId}.`,
+    });
+  }
+  persist(state);
+  return toPartnerLogin(user, credential);
+}
+
+/**
+ * Replace a manager's or counter staff's password with a new temporary one —
+ * shown once and emailed — and sign them out everywhere.
+ *
+ * BACKEND: POST /api/partner/team/:userId/reset-password → { credential: IssuedCredential }
+ *   | 403 (owner logins) | 409 invalid_state (your own login; turned off — turn it on first).
+ */
+export async function resetTeamPassword(session: PartnerSession, userId: string): Promise<IssuedCredential> {
+  if (backendEnabled()) {
+    return (await bff<{ credential: IssuedCredential }>('POST', `/team/${encodeURIComponent(userId)}/reset-password`)).credential;
+  }
+
+  await pause(450);
+  const minted = await mintTemporaryPassword();
+  const state = store();
+  const account = teamWriter(session, state);
+  const user = staffLogin(session, state, userId);
+  if (state.credentials[userId].status === 'disabled') {
+    throw new PartnerApiError('Turn the login back on first.', 409, 'invalid_state');
+  }
+  const credential = applyTemporaryCredential(state, user, minted, { email: true });
+  recordAudit(state, {
+    partnerId: account.id,
+    actor: session.user.userId,
+    action: 'login.reset',
+    detail: `Reset ${userId}; ${describeDispatch(credential)}.`,
+  });
+  persist(state);
+  return credential;
 }
 
 /**
@@ -1511,6 +2021,9 @@ export async function rotateDeveloperCredential(
 
 /** DUMMY: the offers service's 403 / 404 messages (partner-access.decorators.ts). */
 const PERMISSION_DENIED: Partial<Record<PartnerPermission, string>> = {
+  'campaigns.write': 'Only owners and managers can change campaigns.',
+  'outlets.write': 'Only the account owner can add or change outlets.',
+  'team.write': 'Only the account owner can manage the team’s logins.',
   venue: 'Only owners and managers can see the Partner page.',
   'venue.write': 'Only owners and managers can edit the Partner page.',
   bookings: 'This login can’t see bookings.',
@@ -1520,6 +2033,7 @@ const PERMISSION_DENIED: Partial<Record<PartnerPermission, string>> = {
 };
 
 const FEATURE_MISSING: Partial<Record<PartnerFeature, string>> = {
+  outlets: 'Outlets are only for partners whose groups redeem in store.',
   venue_page: 'Partner pages aren’t available for this account.',
   bookings: 'Venue bookings are only for partners with outlets (in store).',
   queries: 'Queries aren’t available for this account.',
@@ -1559,8 +2073,9 @@ function bookingsExistError(moved: readonly DemoVenueBooking[]): PartnerApiError
   );
 }
 
+/** The partner's outlets in the portal (removed ones are archived). */
 function ownOutlets(state: DemoState, partnerId: string): PartnerOutlet[] {
-  return state.outlets.filter((outlet) => outlet.partnerId === partnerId);
+  return state.outlets.filter((outlet) => outlet.partnerId === partnerId && outlet.status !== 'removed');
 }
 
 function venueProfileView(state: DemoState, account: PartnerAccount, record: DemoVenueRecord): VenueProfileView {
@@ -2253,11 +2768,8 @@ export async function actOnVenueBooking(
     }
     case 'decline':
     case 'cancel':
-      close(input.action === 'decline' ? 'declined' : 'cancelled');
-      booking.statusReason = reason;
       // Money the guest sent comes back (online: refunded automatically); nothing is due any more.
-      payment.status = paymentAfterEnd(payment.status);
-      startDemoRefund(booking, now);
+      partnerCloseDemoBooking(booking, input.action === 'decline' ? 'declined' : 'cancelled', reason, now);
       break;
     case 'verify_payment':
       payment.status = 'verified';

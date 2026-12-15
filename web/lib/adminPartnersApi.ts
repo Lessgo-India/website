@@ -37,7 +37,8 @@ import {
   REDEMPTION_CHANNELS,
   type OnlineChannel,
 } from './partner/channels';
-import { PARTNER_PORTAL_CONFIG, partnerLoginUrl } from './partner/config';
+import { PARTNER_PORTAL_CONFIG } from './partner/config';
+import { applyTemporaryCredential, describeDispatch, mintTemporaryPassword, mobileOrUndefined } from './partner/demoLogins';
 import {
   demoPause as pause,
   demoStore as store,
@@ -45,7 +46,6 @@ import {
   recordAudit,
   resetDemoStore,
   saveDemoStore as persist,
-  sha256Hex,
   toPartnerLogin,
   type DemoState,
 } from './partner/demoStore';
@@ -54,14 +54,12 @@ import { demoAdminVenueOverview, demoAdminVenueStats, demoPageExists } from './p
 import { demoVenueRecordFor } from './partner/dummyVenues';
 import {
   baseUserId,
-  generateTemporaryPassword,
   hasOnboardingErrors,
   isHttpsWebsite,
   isValidEmail,
   isValidIndianMobile,
   normaliseGstin,
   normaliseIndianMobile,
-  TEMPORARY_PASSWORD_TTL_MS,
   uniqueUserId,
   validateOnboarding,
 } from './partner/onboarding';
@@ -77,7 +75,6 @@ import type {
   BookingIntegration,
   CampaignReviewDecision,
   CheckoutIntegration,
-  CredentialDispatch,
   IssuedCredential,
   NewPartnerLoginInput,
   PartnerAccount,
@@ -159,60 +156,6 @@ function userOr404(state: DemoState, partnerId: string, userId: string): Partner
   return found;
 }
 
-interface MintedPassword {
-  temporaryPassword: string;
-  passwordHash: string;
-}
-
-/**
- * Generates and hashes a temporary password. Call it before reading the
- * store: everything after the read stays synchronous, so a write from another
- * tab can't land between reading and saving.
- */
-async function mintTemporaryPassword(): Promise<MintedPassword> {
-  const temporaryPassword = generateTemporaryPassword(randomBytes);
-  return { temporaryPassword, passwordHash: await sha256Hex(temporaryPassword) };
-}
-
-/** Replaces the login's password with `minted` (signing it out) and "sends" it. */
-function applyTemporaryCredential(
-  state: DemoState,
-  user: PartnerUser,
-  minted: MintedPassword,
-  dispatch: { email: boolean },
-): IssuedCredential {
-  const now = Date.now();
-  const expiresAt = new Date(now + TEMPORARY_PASSWORD_TTL_MS).toISOString();
-  const previous = state.credentials[user.userId];
-  state.credentials[user.userId] = {
-    passwordHash: minted.passwordHash,
-    mustChangePassword: true,
-    temporaryExpiresAt: expiresAt,
-    status: previous?.status ?? 'active',
-    issuedAt: new Date(now).toISOString(),
-    ...(previous?.lastSignInAt ? { lastSignInAt: previous.lastSignInAt } : {}),
-    // Any open portal session — or half-finished first sign-in — ends now.
-    sessionsRevokedAt: new Date(now).toISOString(),
-  };
-  // The offers service emails these over SMTP, always to the address stored
-  // on the login; the dummy marks them queued and sends nothing.
-  const sent: CredentialDispatch[] = [];
-  if (dispatch.email) sent.push({ channel: 'email', to: user.email, status: 'queued' });
-  return { userId: user.userId, temporaryPassword: minted.temporaryPassword, expiresAt, loginUrl: partnerLoginUrl(), dispatch: sent };
-}
-
-/** "98450 12345" → "9845012345" when it's a valid mobile, else undefined. */
-function mobileOrUndefined(input: string | undefined): string | undefined {
-  return input && isValidIndianMobile(input) ? normaliseIndianMobile(input) : undefined;
-}
-
-function describeDispatch(credential: IssuedCredential): string {
-  if (credential.dispatch.length === 0) return 'nothing sent — shared manually';
-  return credential.dispatch
-    .map((item) => (item.status === 'failed' ? `email to ${item.to} failed` : `emailed ${item.to}`))
-    .join(', ');
-}
-
 // ── Reads ───────────────────────────────────────────────────────────────────
 
 /**
@@ -238,7 +181,8 @@ export async function getAdminPartnersOverview(): Promise<AdminPartnersOverview>
       partner,
       logins: members.length,
       pendingLogins: credentials.filter((credential) => credential.mustChangePassword && credential.status === 'active').length,
-      outlets: state.outlets.filter((outlet) => outlet.partnerId === partner.id).length,
+      // Removed (archived) outlets don't count.
+      outlets: state.outlets.filter((outlet) => outlet.partnerId === partner.id && outlet.status !== 'removed').length,
       liveCampaigns: campaigns.filter((campaign) => campaign.status === 'live').length,
       inReview: campaigns.filter((campaign) => campaign.status === 'in_review').length,
       ...(lastSignInAt ? { lastSignInAt } : {}),
@@ -832,13 +776,19 @@ export async function rollbackIntegration(
 
 // ── Campaign review ─────────────────────────────────────────────────────────
 
+/** 409 review_stale: the offers service's message. */
+const REVIEW_STALE_MESSAGE = 'The partner changed this campaign since you opened it. Reload to review the latest version.';
+
 /**
  * Approve a submitted campaign (→ scheduled, or live if it has started) or
- * send it back with a note the partner sees.
+ * send it back with a note the partner sees. `reviewRevision` pins the
+ * decision to the submission the admin looked at: a partner can withdraw a
+ * campaign under review and resubmit it, and then the decision is refused.
  *
  * BACKEND: POST /admin/campaigns/:id/review CampaignReviewDecision
- *   → PartnerCampaign | 409 not_in_review | 409 integration_not_live (an
- *   online campaign whose channel Lessgo hasn't approved for production)
+ *   → PartnerCampaign | 409 not_in_review | 409 review_stale (the partner
+ *   changed it since — reload it) | 409 integration_not_live (an online
+ *   campaign whose channel Lessgo hasn't approved for production)
  */
 export async function reviewPartnerCampaign(
   campaignId: string,
@@ -856,7 +806,10 @@ export async function reviewPartnerCampaign(
   const state = store();
   const campaign = state.campaigns.find((candidate) => candidate.id === campaignId);
   if (!campaign) throw new ApiError('Campaign not found.', 404);
-  if (campaign.status !== 'in_review') throw new ApiError('This campaign isn’t waiting for review.', 409);
+  if (campaign.status !== 'in_review') throw new ApiError('This campaign isn’t waiting for review.', 409, 'not_in_review');
+  if (decision.reviewRevision !== undefined && decision.reviewRevision !== campaign.reviewRevision) {
+    throw new ApiError(REVIEW_STALE_MESSAGE, 409, 'review_stale');
+  }
   const partner = partnerOr404(state, campaign.partnerId);
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
@@ -935,12 +888,17 @@ export async function getAdminVenueOverview(partnerId: string, days = 30): Promi
   return structuredClone(
     demoAdminVenueOverview({
       account,
-      outlets: state.outlets.filter((outlet) => outlet.partnerId === partnerId),
+      outlets: venueOutlets(state, partnerId),
       record,
       days,
       now,
     }),
   );
+}
+
+/** The outlets a Partner page shows (removed ones are archived, as in the offers service). */
+function venueOutlets(state: DemoState, partnerId: string) {
+  return state.outlets.filter((outlet) => outlet.partnerId === partnerId && outlet.status !== 'removed');
 }
 
 /**
@@ -983,7 +941,7 @@ export async function setAdminVenueVisibility(
   return structuredClone(
     demoAdminVenueOverview({
       account,
-      outlets: state.outlets.filter((outlet) => outlet.partnerId === partnerId),
+      outlets: venueOutlets(state, partnerId),
       record,
       days: 30,
       now,

@@ -950,7 +950,8 @@ function seedQueries(partnerId: string, outlets: readonly PartnerOutlet[], now: 
  * (partnerApi.ts) and Admin → Partners (adminPartnersApi.ts).
  */
 export function demoVenueRecordFor(state: DemoState, account: PartnerAccount, now: number): { record: DemoVenueRecord; changed: boolean } {
-  const outlets = state.outlets.filter((outlet) => outlet.partnerId === account.id);
+  // Removed outlets take no bookings, so the day's demo bookings skip them.
+  const outlets = state.outlets.filter((outlet) => outlet.partnerId === account.id && outlet.status !== 'removed');
   const venues = (state.venues ??= {});
   let record = venues[account.id];
   let changed = false;
@@ -1098,6 +1099,28 @@ export function settleDemoRefunds(bookings: DemoVenueBooking[], now: number): bo
     changed = true;
   }
   return changed;
+}
+
+/**
+ * The partner declines (pending) or cancels (confirmed) a booking: money the
+ * guest sent is owed back — an online advance refunds itself.
+ */
+export function partnerCloseDemoBooking(booking: DemoVenueBooking, status: 'declined' | 'cancelled', reason: string, at: string): void {
+  booking.status = status;
+  booking.closedAt = at;
+  booking.closedBy = 'partner';
+  booking.statusReason = reason;
+  booking.updatedAt = at;
+  delete booking.holdExpiresAt;
+  booking.payment.status = paymentAfterEnd(booking.payment.status);
+  startDemoRefund(booking, at);
+}
+
+/** Active bookings that haven't ended yet (what moving or removing an outlet affects). */
+export function upcomingDemoBookings(bookings: readonly DemoVenueBooking[], outletId: string, now: number): DemoVenueBooking[] {
+  return bookings.filter(
+    (booking) => booking.outletId === outletId && LIVE_STATUSES.includes(booking.status) && Date.parse(booking.endsAt) > now,
+  );
 }
 
 /**

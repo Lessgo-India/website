@@ -1,20 +1,24 @@
 'use client';
 
 import Link from 'next/link';
-import { useState } from 'react';
+import { useState, type FormEvent } from 'react';
 import {
   ArrowLeft,
+  CalendarClock,
   CheckCircle2,
+  CircleStop,
   Copy,
   Globe,
   IndianRupee,
   Loader2,
   MapPin,
   Pause,
+  Pencil,
   Play,
   Ticket,
   TicketCheck,
   TrendingUp,
+  Undo2,
   Users,
   XCircle,
 } from 'lucide-react';
@@ -29,20 +33,50 @@ import {
   redeemedNoun,
 } from '@web/lib/partner/channels';
 import { eventTypeLabel } from '@web/lib/partner/eventTypes';
-import { formatCount, formatDate, formatInr, formatInrCompact } from '@web/lib/partner/format';
 import {
+  formatCount,
+  formatDate,
+  formatDateTime,
+  formatInr,
+  formatInrCompact,
+  fromDateTimeInputValue,
+  toDateTimeInputValue,
+} from '@web/lib/partner/format';
+import {
+  changeCampaignEndDate,
   getPartnerCampaign,
   listPartnerOutlets,
   listPartnerRedemptions,
-  setCampaignPaused,
+  setCampaignStatus,
 } from '@web/lib/partner/partnerApi';
-import { can } from '@web/lib/partner/rules';
+import {
+  campaignEndDateProblem,
+  can,
+  canChangeCampaignEnd,
+  canChangeCampaignStatus,
+  type PartnerCampaignStatusChange,
+} from '@web/lib/partner/rules';
 import { describeAges, describeGender, ruleNames } from '@web/lib/partner/targetingText';
-import type { CampaignOffer } from '@web/lib/partner/types';
+import type { CampaignOffer, PartnerCampaign } from '@web/lib/partner/types';
 import CampaignPreview from './CampaignPreview';
 import { useSignedInPartner } from './PartnerSessionProvider';
 import { Funnel, RedemptionTable } from './PartnerOverview';
-import { Card, ChannelBadge, ErrorNote, LoadingBlock, PageHeader, secondaryButtonClass, StatTile, StatusPill } from './ui';
+import {
+  Card,
+  ChannelBadge,
+  ConfirmDialog,
+  Dialog,
+  ErrorNote,
+  hintClass,
+  inputClass,
+  labelClass,
+  LoadingBlock,
+  PageHeader,
+  primaryButtonClass,
+  secondaryButtonClass,
+  StatTile,
+  StatusPill,
+} from './ui';
 import { usePartnerQuery } from './usePartnerQuery';
 
 export function describeOffer(offer: CampaignOffer): string {
@@ -58,10 +92,28 @@ export function describeOffer(offer: CampaignOffer): string {
   }
 }
 
+/** Where claimed coupons are honoured, for "keep honouring them …". */
+const HONOURED_AT: Record<PartnerCampaign['channel'], string> = {
+  in_store: 'at the counter',
+  online_code: 'at your checkout',
+  api_booking: 'on bookings',
+};
+
+/** What changed, for the note under the header. */
+const STATUS_CHANGED: Record<PartnerCampaignStatusChange, string> = {
+  paused: 'Paused. It’s out of the Vibes tray until you resume it.',
+  live: 'Resumed. It’s back in the Vibes tray.',
+  ended: 'Ended. Nobody can claim it any more; coupons already claimed stay valid until they expire.',
+  draft: 'Withdrawn from review. It’s a draft again — edit and submit it when it’s ready.',
+};
+
 export default function CampaignDetail({ campaignId, justSubmitted }: { campaignId: string; justSubmitted: boolean }) {
   const session = useSignedInPartner();
   const [busy, setBusy] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<'ended' | 'draft' | null>(null);
+  const [changingEnd, setChangingEnd] = useState(false);
   const query = usePartnerQuery(async () => {
     const [campaign, outlets, redemptions] = await Promise.all([
       getPartnerCampaign(session, campaignId),
@@ -89,16 +141,19 @@ export default function CampaignDetail({ campaignId, justSubmitted }: { campaign
   const Nouns = `${nouns[0].toUpperCase()}${nouns.slice(1)}`;
   const waitingForConnection = isOnlineChannel(campaign.channel) && !channelIsLive(session.partner, campaign.channel);
 
-  async function togglePause() {
+  async function changeStatus(status: PartnerCampaignStatusChange) {
     setBusy(true);
     setActionError(null);
+    setNotice(null);
     try {
-      const updated = await setCampaignPaused(session, campaign.id, campaign.status === 'live');
+      const updated = await setCampaignStatus(session, campaign.id, status);
       query.setData((current) => (current ? { ...current, campaign: { ...updated } } : current));
+      setNotice(STATUS_CHANGED[status]);
     } catch (caught) {
       setActionError((caught as Error).message);
     } finally {
       setBusy(false);
+      setConfirming(null);
     }
   }
 
@@ -121,12 +176,12 @@ export default function CampaignDetail({ campaignId, justSubmitted }: { campaign
               {campaign.status === 'live' || campaign.status === 'paused' ? (
                 <button
                   type="button"
-                  onClick={togglePause}
+                  onClick={() => void changeStatus(campaign.status === 'live' ? 'paused' : 'live')}
                   disabled={busy || (campaign.status === 'paused' && waitingForConnection)}
                   title={campaign.status === 'paused' && waitingForConnection ? 'Resumes once Lessgo puts the connection live again' : undefined}
                   className={secondaryButtonClass}
                 >
-                  {busy ? (
+                  {busy && !confirming ? (
                     <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
                   ) : campaign.status === 'live' ? (
                     <Pause className="h-4 w-4" aria-hidden="true" />
@@ -136,17 +191,82 @@ export default function CampaignDetail({ campaignId, justSubmitted }: { campaign
                   {campaign.status === 'live' ? 'Pause' : 'Resume'}
                 </button>
               ) : null}
+              {canChangeCampaignEnd(campaign.status) ? (
+                <button type="button" onClick={() => setChangingEnd(true)} disabled={busy} className={secondaryButtonClass}>
+                  <CalendarClock className="h-4 w-4" aria-hidden="true" />
+                  Change end date
+                </button>
+              ) : null}
+              {canChangeCampaignStatus(campaign.status, 'ended') ? (
+                <button type="button" onClick={() => setConfirming('ended')} disabled={busy} className={secondaryButtonClass}>
+                  <CircleStop className="h-4 w-4" aria-hidden="true" />
+                  End now
+                </button>
+              ) : null}
+              {canChangeCampaignStatus(campaign.status, 'draft') ? (
+                <button type="button" onClick={() => setConfirming('draft')} disabled={busy} className={secondaryButtonClass}>
+                  <Undo2 className="h-4 w-4" aria-hidden="true" />
+                  Withdraw from review
+                </button>
+              ) : null}
               <Link href={`/partner/campaigns/new?from=${encodeURIComponent(campaign.id)}`} className={secondaryButtonClass}>
-                <Copy className="h-4 w-4" aria-hidden="true" />
-                {campaign.status === 'rejected' ? 'Edit & resubmit' : 'Duplicate'}
+                {campaign.status === 'rejected' || campaign.status === 'draft' ? (
+                  <Pencil className="h-4 w-4" aria-hidden="true" />
+                ) : (
+                  <Copy className="h-4 w-4" aria-hidden="true" />
+                )}
+                {campaign.status === 'rejected' ? 'Edit & resubmit' : campaign.status === 'draft' ? 'Edit & submit' : 'Duplicate'}
               </Link>
             </>
           ) : null
         }
       />
 
+      <ConfirmDialog
+        open={confirming === 'ended'}
+        title={`End “${campaign.headline}” now?`}
+        body={`It leaves the Vibes tray straight away and nobody can claim new coupons. Coupons already claimed stay valid until they expire — keep honouring them ${HONOURED_AT[campaign.channel]}. This can’t be undone.`}
+        confirmLabel="End campaign"
+        destructive
+        busy={busy}
+        onCancel={() => setConfirming(null)}
+        onConfirm={() => void changeStatus('ended')}
+      />
+      <ConfirmDialog
+        open={confirming === 'draft'}
+        title="Withdraw it from review?"
+        body="Lessgo stops reviewing it and it becomes an editable draft. Edit it and submit it again when it’s ready."
+        confirmLabel="Withdraw"
+        busy={busy}
+        onCancel={() => setConfirming(null)}
+        onConfirm={() => void changeStatus('draft')}
+      />
+      {changingEnd ? (
+        <ChangeEndDialog
+          campaign={campaign}
+          onClose={() => setChangingEnd(false)}
+          onChanged={(updated) => {
+            query.setData((current) => (current ? { ...current, campaign: { ...updated } } : current));
+            setChangingEnd(false);
+            setActionError(null);
+            setNotice(`The campaign now ends ${formatDateTime(updated.schedule.endAt)}.`);
+          }}
+        />
+      ) : null}
+
       <div className="space-y-3">
         {actionError ? <ErrorNote message={actionError} /> : null}
+        {notice ? (
+          <Banner tone="ok" icon={CheckCircle2} title="Done">
+            {notice}
+          </Banner>
+        ) : null}
+        {campaign.status === 'draft' && !notice ? (
+          <Banner tone="warn" icon={Undo2} title="Withdrawn from review">
+            It’s a draft again and nobody sees it. {canWrite ? 'Choose “Edit & submit” when it’s ready — ' : ''}Lessgo reviews it
+            before it goes live.
+          </Banner>
+        ) : null}
         {justSubmitted && campaign.status === 'in_review' ? (
           <Banner tone="ok" icon={CheckCircle2} title="Submitted for review">
             Lessgo usually reviews new campaigns within one business day. We’ll email {session.partner.contactEmail} when it’s
@@ -167,7 +287,7 @@ export default function CampaignDetail({ campaignId, justSubmitted }: { campaign
         ) : campaign.status === 'paused' ? (
           <Banner tone="warn" icon={Pause} title="Paused">
             The offer is out of the Vibes tray. Codes people already claimed stay valid until they expire — keep honouring
-            them {campaign.channel === 'in_store' ? 'at the counter' : campaign.channel === 'online_code' ? 'at your checkout' : 'on bookings'}.
+            them {HONOURED_AT[campaign.channel]}.
           </Banner>
         ) : null}
         {campaign.status === 'in_review' && waitingForConnection && isOnlineChannel(campaign.channel) ? (
@@ -342,6 +462,93 @@ export default function CampaignDetail({ campaignId, justSubmitted }: { campaign
         </aside>
       </div>
     </>
+  );
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+/** A live or paused campaign's new end (IST), checked like the offers service does. */
+function ChangeEndDialog({
+  campaign,
+  onClose,
+  onChanged,
+}: {
+  campaign: PartnerCampaign;
+  onClose: () => void;
+  onChanged: (campaign: PartnerCampaign) => void;
+}) {
+  const session = useSignedInPartner();
+  const [value, setValue] = useState(() => toDateTimeInputValue(campaign.schedule.endAt));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const startMs = Date.parse(campaign.schedule.startAt);
+  const latest = toDateTimeInputValue(new Date(startMs + 180 * DAY_MS).toISOString());
+
+  async function submit(event: FormEvent) {
+    event.preventDefault();
+    const next = fromDateTimeInputValue(value);
+    const problem = campaignEndDateProblem(
+      { startMs, endMs: Date.parse(campaign.schedule.endAt) },
+      next ? Date.parse(next) : Number.NaN,
+      Date.now(),
+    );
+    if (problem) {
+      setError(problem);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      onChanged(await changeCampaignEndDate(session, campaign.id, next));
+    } catch (caught) {
+      setError((caught as Error).message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Dialog
+      open
+      title="Change the end date"
+      description={`Now ends ${formatDateTime(campaign.schedule.endAt)}.`}
+      onClose={onClose}
+      busy={busy}
+    >
+      <form onSubmit={submit} className="space-y-4" noValidate>
+        <div>
+          <label htmlFor="campaign-end" className={labelClass}>
+            New end (IST)
+          </label>
+          <input
+            id="campaign-end"
+            type="datetime-local"
+            value={value}
+            max={latest}
+            onChange={(event) => {
+              setValue(event.target.value);
+              setError(null);
+            }}
+            aria-describedby="campaign-end-hint"
+            aria-invalid={error ? true : undefined}
+            className={inputClass}
+          />
+          <p id="campaign-end-hint" className={hintClass}>
+            At least an hour from now, and by {formatDateTime(new Date(startMs + 180 * DAY_MS).toISOString())} (180 days after the start).
+            Coupons already claimed keep their own expiry.
+          </p>
+        </div>
+        {error ? <ErrorNote message={error} /> : null}
+        <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+          <button type="button" onClick={onClose} disabled={busy} className={secondaryButtonClass}>
+            Cancel
+          </button>
+          <button type="submit" disabled={busy} className={primaryButtonClass}>
+            {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <CalendarClock className="h-4 w-4" aria-hidden="true" />}
+            Save end date
+          </button>
+        </div>
+      </form>
+    </Dialog>
   );
 }
 

@@ -393,7 +393,15 @@ export default function CampaignWizard({ fromCampaignId }: { fromCampaignId: str
         Campaigns
       </Link>
       <PageHeader
-        title={query.data?.source ? (query.data.source.status === 'rejected' ? 'Edit & resubmit' : 'Duplicate campaign') : 'New campaign'}
+        title={
+          query.data?.source
+            ? query.data.source.status === 'rejected'
+              ? 'Edit & resubmit'
+              : query.data.source.status === 'draft'
+                ? 'Edit & submit'
+                : 'Duplicate campaign'
+            : 'New campaign'
+        }
         description="Your offer shows up as a story in the Vibes tray for the people you target. Lessgo reviews it before it goes live."
       />
       {query.error ? <ErrorNote message={query.error} onRetry={query.reload} /> : null}
@@ -411,7 +419,10 @@ export default function CampaignWizard({ fromCampaignId }: { fromCampaignId: str
           partner={session.partner}
           outlets={query.data.outlets}
           initial={initialForm(session.partner, query.data.outlets, query.data.campaigns, query.data.source)}
-          resubmitOf={query.data.source?.status === 'rejected' ? query.data.source.id : undefined}
+          resubmitOf={
+            query.data.source?.status === 'rejected' || query.data.source?.status === 'draft' ? query.data.source.id : undefined
+          }
+          submitLabel={query.data.source?.status === 'rejected' ? 'Resubmit for review' : 'Submit for review'}
         />
       ) : query.loading ? (
         <LoadingBlock />
@@ -425,12 +436,14 @@ function WizardForm({
   outlets,
   initial,
   resubmitOf,
+  submitLabel,
 }: {
   partner: PartnerAccount;
   outlets: PartnerOutlet[];
   initial: FormState;
-  /** Set when editing a rejected campaign: submitting resubmits it in place. */
+  /** Set when editing a rejected or withdrawn campaign: submitting resubmits it in place. */
   resubmitOf?: string;
+  submitLabel: string;
 }) {
   const session = useSignedInPartner();
   const router = useRouter();
@@ -607,7 +620,7 @@ function WizardForm({
             {step === 'review' ? (
               <button type="button" onClick={submit} disabled={submitting} className={primaryButtonClass}>
                 {submitting ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Send className="h-4 w-4" aria-hidden="true" />}
-                {resubmitOf ? 'Resubmit for review' : 'Submit for review'}
+                {submitLabel}
               </button>
             ) : (
               <button type="button" onClick={goNext} className={primaryButtonClass}>

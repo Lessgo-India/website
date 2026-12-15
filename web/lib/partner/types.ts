@@ -176,6 +176,11 @@ export interface PartnerCampaign {
   reviewNote?: string;
   /** When a Lessgo admin last approved or sent back the campaign. */
   reviewedAt?: string;
+  /**
+   * The submission under review (it goes up with every resubmit): the admin
+   * console sends it back with its decision.
+   */
+  reviewRevision?: number;
   stats: CampaignStats;
 }
 
@@ -436,6 +441,22 @@ export interface NewPartnerLoginInput {
   dispatch: { email: boolean };
 }
 
+/** POST /api/partner/team — an owner adds a manager or counter staff. */
+export interface TeamLoginInput {
+  name: string;
+  email: string;
+  phone?: string;
+  role: Exclude<PartnerRole, 'owner'>;
+  /** Counter staff: the outlet they work at. */
+  outletId?: string;
+}
+
+/** PATCH /api/partner/team/:userId — turn a login off / on, move counter staff. */
+export interface TeamLoginPatch {
+  status?: PartnerLoginStatus;
+  outletId?: string;
+}
+
 export interface PartnerAuditEntry {
   id: string;
   partnerId: string;
@@ -463,7 +484,13 @@ export interface PartnerAuditEntry {
     | 'integration.rolled_back'
     | 'integration.credentials_rotated'
     | 'venue.hidden'
-    | 'venue.unhidden';
+    | 'venue.unhidden'
+    | 'login.outlet_changed'
+    | 'campaign.ended'
+    | 'campaign.withdrawn'
+    | 'campaign.end_changed'
+    | 'outlet.updated'
+    | 'outlet.removed';
   detail: string;
 }
 
@@ -519,7 +546,13 @@ export interface AdminPartnerDetail {
   activity: PartnerAuditEntry[];
 }
 
-export type CampaignReviewDecision = { decision: 'approve' } | { decision: 'reject'; note: string };
+export type CampaignReviewDecision = ({ decision: 'approve' } | { decision: 'reject'; note: string }) & {
+  /**
+   * PartnerCampaign.reviewRevision the admin looked at: 409 review_stale
+   * when the partner has changed the campaign since.
+   */
+  reviewRevision?: number;
+};
 
 /** Partner → checkout integration settings (PUT /api/partner/integrations/checkout). */
 export interface CheckoutIntegrationInput {
@@ -586,7 +619,48 @@ export interface PartnerOutlet {
   districtId: string;
   /** [latitude, longitude] */
   coordinates: [number, number];
-  status: 'active' | 'paused';
+  /** removed: archived by the partner (history only; the admin console shows it). */
+  status: 'active' | 'paused' | 'removed';
+  /** When it was removed (admin console). */
+  removedAt?: string;
+}
+
+/**
+ * GET /api/partner/outlets/:id/removal — what removing the outlet would do.
+ * `blockers` empty = it can be removed.
+ */
+export interface OutletRemovalCheck {
+  blockers: OutletRemovalBlocker[];
+  /** Upcoming bookings that get cancelled (guests are told). */
+  upcomingBookings: number;
+  /** Of those, UPI advances already paid: you refund them yourself. */
+  upiAdvancesToRefund: number;
+  /** Campaigns (also at other outlets) it's taken off. */
+  campaigns: { id: string; headline: string }[];
+}
+
+export type OutletRemovalBlocker =
+  | {
+      code: 'staff_assigned';
+      message: string;
+      /** Counter-staff logins working at this outlet. */
+      userIds: string[];
+    }
+  | {
+      code: 'only_campaign_outlet';
+      message: string;
+      /** Campaigns that run only here. */
+      campaignIds: string[];
+    };
+
+/** DELETE /api/partner/outlets/:id → what removing it did. */
+export interface OutletRemovalResult {
+  outlet: PartnerOutlet;
+  cancelledBookings: number;
+  /** UPI advances to refund yourself (those bookings now show "refund due"). */
+  upiAdvancesToRefund: number;
+  /** Bookings that couldn't be cancelled automatically — see Venue bookings. */
+  needsAttention: string[];
 }
 
 export type PartnerVoucherStatus = 'claimed' | 'attached' | 'applied' | 'redeemed' | 'expired';

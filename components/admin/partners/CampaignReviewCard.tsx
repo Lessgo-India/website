@@ -6,6 +6,7 @@ import { AlertTriangle, CalendarRange, CircleCheck, Globe, Loader2, MapPin, Tick
 import AdminConfirmDialog from '@ui/admin/AdminConfirmDialog';
 import { BrandAvatar, ChannelBadge } from '@ui/partner/ui';
 import { reviewPartnerCampaign } from '@web/lib/adminPartnersApi';
+import { ApiError } from '@web/lib/api';
 import {
   BOOKING_PRODUCT_DETAILS,
   CHANNEL_DETAILS,
@@ -25,10 +26,13 @@ import { adminCard, adminHint, adminInput, adminPrimaryButton, adminSecondaryBut
 export default function CampaignReviewCard({
   item,
   onReviewed,
+  onStale,
   showPartner = true,
 }: {
   item: AdminReviewItem;
   onReviewed: (campaign: PartnerCampaign) => void;
+  /** The partner changed the campaign since it was loaded (409 review_stale): load it again. */
+  onStale: () => void;
   showPartner?: boolean;
 }) {
   const actor = useAdminActor();
@@ -38,6 +42,9 @@ export default function CampaignReviewCard({
   const [note, setNote] = useState('');
   const [busy, setBusy] = useState<'approve' | 'reject' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** The revision a decision was refused for (review_stale), until a newer one shows. */
+  const [staleRevision, setStaleRevision] = useState<number | null>(null);
+  const refreshed = staleRevision !== null && campaign.reviewRevision !== staleRevision;
   const noteId = `review-note-${campaign.id}`;
   // Online campaigns can't run before Lessgo approves the partner's integration.
   const channelLive = channelIsLive(partner, campaign.channel);
@@ -52,10 +59,13 @@ export default function CampaignReviewCard({
   async function decide(decision: 'approve' | 'reject') {
     setBusy(decision);
     setError(null);
+    setStaleRevision(null);
+    // Pinned to the submission on screen: a newer one is refused (review_stale).
+    const pinned = campaign.reviewRevision === undefined ? {} : { reviewRevision: campaign.reviewRevision };
     try {
       const updated = await reviewPartnerCampaign(
         campaign.id,
-        decision === 'approve' ? { decision: 'approve' } : { decision: 'reject', note },
+        decision === 'approve' ? { decision: 'approve', ...pinned } : { decision: 'reject', note, ...pinned },
         { actor },
       );
       setConfirming(false);
@@ -63,6 +73,10 @@ export default function CampaignReviewCard({
     } catch (caught) {
       setError((caught as Error).message);
       setConfirming(false);
+      if (caught instanceof ApiError && caught.code === 'review_stale') {
+        setStaleRevision(campaign.reviewRevision ?? 0);
+        onStale();
+      }
     } finally {
       setBusy(null);
     }
@@ -147,6 +161,7 @@ export default function CampaignReviewCard({
         {error ? (
           <p role="alert" className="mt-3 text-sm font-medium text-down">
             {error}
+            {refreshed ? ' Reloaded — this is the latest version.' : ''}
           </p>
         ) : null}
 

@@ -122,7 +122,7 @@ export default function PartnersDirectory() {
         ) : (
           <div className="grid gap-4 xl:grid-cols-2">
             {reviewQueue.map((item) => (
-              <CampaignReviewCard key={item.campaign.id} item={item} onReviewed={() => query.reload()} />
+              <CampaignReviewCard key={item.campaign.id} item={item} onReviewed={() => query.reload()} onStale={query.reload} />
             ))}
           </div>
         )}

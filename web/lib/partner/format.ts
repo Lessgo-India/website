@@ -108,6 +108,18 @@ export function fromDateInputValue(value: string, endOfDay = false): string {
   return new Date(endOfDay ? start + DAY_MS - 1 : start).toISOString();
 }
 
+/** ISO → "YYYY-MM-DDTHH:mm" in IST, for <input type="datetime-local">. */
+export function toDateTimeInputValue(iso: string): string {
+  return new Date(new Date(iso).getTime() + IST_OFFSET_MS).toISOString().slice(0, 16);
+}
+
+/** "YYYY-MM-DDTHH:mm[:ss]" (IST) → ISO, or '' when it isn't one. */
+export function fromDateTimeInputValue(value: string): string {
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(value)) return '';
+  const at = Date.parse(`${value.length === 16 ? `${value}:00` : value}.000Z`) - IST_OFFSET_MS;
+  return Number.isNaN(at) ? '' : new Date(at).toISOString();
+}
+
 export function greeting(now: Date = new Date()): string {
   const hour = Number(new Intl.DateTimeFormat('en-IN', { timeZone: IST, hour: 'numeric', hour12: false }).format(now));
   if (hour < 12) return 'Good morning';

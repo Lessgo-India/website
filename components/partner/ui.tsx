@@ -1,8 +1,16 @@
 'use client';
 
 import Link from 'next/link';
-import { useEffect, useId, useRef, type ComponentType, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react';
-import { AlertTriangle, CheckCircle2, Loader2, X } from 'lucide-react';
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ComponentType,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type ReactNode,
+} from 'react';
+import { AlertTriangle, Check, CheckCircle2, Copy, Loader2, X } from 'lucide-react';
 import { site } from '@content/site';
 import { CHANNEL_DETAILS, INTEGRATION_STATUS_DETAILS } from '@web/lib/partner/channels';
 import type { CampaignStatus, IntegrationStatus, PartnerAccount, RedemptionChannel } from '@web/lib/partner/types';
@@ -163,7 +171,8 @@ const STATUS_STYLE: Record<CampaignStatus, { label: string; className: string }>
   scheduled: { label: 'Scheduled', className: 'bg-groups-tint text-groups' },
   in_review: { label: 'In review', className: 'bg-profile-tint text-profile' },
   rejected: { label: 'Changes needed', className: 'bg-down-tint text-down' },
-  draft: { label: 'Draft', className: 'bg-surface-2 text-ink-muted' },
+  // Partners only get drafts by withdrawing a campaign from review.
+  draft: { label: 'Withdrawn', className: 'bg-surface-2 text-ink-muted' },
   ended: { label: 'Ended', className: 'bg-surface-2 text-ink-muted' },
 };
 
@@ -403,6 +412,52 @@ export function SuccessNote({ children }: { children: ReactNode }) {
       <CheckCircle2 className="h-4 w-4 flex-none" aria-hidden="true" />
       {children}
     </p>
+  );
+}
+
+/** Copies `value`; says "Copied" for a moment (falls back to execCommand outside secure contexts). */
+export function CopyButton({
+  value,
+  label = 'Copy',
+  srLabel,
+  className = 'inline-flex min-h-9 items-center gap-1.5 rounded-full border border-line-strong px-3 text-xs font-semibold text-ink hover:bg-surface-2',
+}: {
+  value: string;
+  label?: string;
+  /** What's copied, for screen readers, e.g. "the temporary password". */
+  srLabel?: string;
+  className?: string;
+}) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<number | undefined>(undefined);
+
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(value);
+    } catch {
+      const area = document.createElement('textarea');
+      area.value = value;
+      area.setAttribute('readonly', '');
+      area.style.position = 'fixed';
+      area.style.opacity = '0';
+      document.body.appendChild(area);
+      area.select();
+      document.execCommand('copy');
+      area.remove();
+    }
+    setCopied(true);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setCopied(false), 1800);
+  }
+
+  return (
+    <button type="button" onClick={() => void copy()} className={className}>
+      {copied ? <Check className="h-3.5 w-3.5 text-ok" aria-hidden="true" /> : <Copy className="h-3.5 w-3.5" aria-hidden="true" />}
+      <span aria-live="polite">{copied ? 'Copied' : label}</span>
+      {srLabel && !copied ? <span className="sr-only"> {srLabel}</span> : null}
+    </button>
   );
 }
 
