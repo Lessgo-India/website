@@ -578,3 +578,150 @@ test("passes gateway errors through with code and details, and relays 204s", asy
   assert.equal(empty.status, 204);
   assert.equal(await empty.text(), "");
 });
+
+test("forwards Partner page overviews, venue stats and the visibility PUT", async () => {
+  const overview = await route.GET(
+    new Request("http://local/api/admin/gateway/partners/ptr_brew_bros/venue?days=90"),
+    context("partners", "ptr_brew_bros", "venue"),
+  );
+  const stats = await route.GET(
+    new Request("http://local/api/admin/gateway/venues/stats?days=7"),
+    context("venues", "stats"),
+  );
+  assert.deepEqual([overview.status, stats.status], [200, 200]);
+  assert.deepEqual(
+    calls.map((call) => call.slice(0, 2)),
+    [
+      ["partners/ptr_brew_bros/venue", "?days=90"],
+      ["venues/stats", "?days=7"],
+    ],
+  );
+
+  const visibility = ["partners", "ptr_brew_bros", "venue", "visibility"];
+  const url = `http://local/api/admin/gateway/${visibility.join("/")}`;
+  const hidden = await route.PUT(
+    new Request(url, {
+      method: "PUT",
+      headers: { ...sameOrigin, "content-type": "application/json" },
+      body: JSON.stringify({ hidden: true, reason: "Photos of another venue." }),
+    }),
+    context(...visibility),
+  );
+  assert.equal(hidden.status, 200);
+  assert.deepEqual(calls[2], [
+    visibility.join("/"),
+    "",
+    session,
+    { method: "PUT", body: { hidden: true, reason: "Photos of another venue." } },
+  ]);
+
+  const broad = await route.PUT(
+    new Request(url, {
+      method: "PUT",
+      headers: { ...sameOrigin, "content-type": "application/json" },
+      body: JSON.stringify({ hidden: true, reason: "x", by: "someone" }),
+    }),
+    context(...visibility),
+  );
+  const crossOrigin = await route.PUT(
+    new Request(url, {
+      method: "PUT",
+      headers: { origin: "https://attacker.example", "sec-fetch-site": "cross-site", "content-type": "application/json" },
+      body: JSON.stringify({ hidden: false }),
+    }),
+    context(...visibility),
+  );
+  const elsewhere = await route.PUT(
+    new Request("http://local/api/admin/gateway/partners/ptr_brew_bros", {
+      method: "PUT",
+      headers: { ...sameOrigin, "content-type": "application/json" },
+      body: JSON.stringify({ hidden: false }),
+    }),
+    context("partners", "ptr_brew_bros"),
+  );
+  const queried = await route.PUT(
+    new Request(`${url}?hidden=true`, {
+      method: "PUT",
+      headers: { ...sameOrigin, "content-type": "application/json" },
+      body: JSON.stringify({ hidden: false }),
+    }),
+    context(...visibility),
+  );
+  assert.deepEqual(
+    [broad.status, crossOrigin.status, elsewhere.status, queried.status],
+    [400, 403, 404, 404],
+  );
+  assert.equal(calls.length, 3);
+});
+
+test("forwards the Flights view, user checks and both Flights PUTs", async () => {
+  const view = await route.GET(
+    new Request("http://local/api/admin/gateway/flights"),
+    context("flights"),
+  );
+  const check = await route.GET(
+    new Request(
+      "http://local/api/admin/gateway/flights/check?userId=%2B919000000010&appVersion=5.23.0&platform=android",
+    ),
+    context("flights", "check"),
+  );
+  const unnamed = await route.GET(
+    new Request("http://local/api/admin/gateway/flights/check?appVersion=5.23.0"),
+    context("flights", "check"),
+  );
+  assert.deepEqual([view.status, check.status, unnamed.status], [200, 200, 404]);
+  assert.deepEqual(
+    calls.map((call) => call.slice(0, 2)),
+    [
+      ["flights", ""],
+      ["flights/check", "?userId=%2B919000000010&appVersion=5.23.0&platform=android"],
+    ],
+  );
+
+  const flight = {
+    etag: "etag-1765800000000-12",
+    enabled: true,
+    minAppVersion: "5.23.0",
+    rings: {
+      devs: { on: true, regions: [], percent: 100 },
+      team: { on: true, regions: [], percent: 100 },
+      beta: { on: true, regions: ["UP-gautam-buddha-nagar", "DL"], percent: 100 },
+      everyone: { on: true, regions: ["UP-gautam-buddha-nagar"], percent: 10 },
+    },
+  };
+  const members = { etag: flight.etag, devs: ["9000000001"], team: ["9000000002"] };
+  const put = (path, body, headers = sameOrigin) =>
+    route.PUT(
+      new Request(`http://local/api/admin/gateway/${path}`, {
+        method: "PUT",
+        headers: { ...headers, "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+      context(...path.split("?")[0].split("/")),
+    );
+
+  const saved = await put("flights/venue_bookings", flight);
+  const ringsSaved = await put("flight-rings", members);
+  assert.deepEqual([saved.status, ringsSaved.status], [200, 200]);
+  assert.deepEqual(calls.slice(2), [
+    ["flights/venue_bookings", "", session, { method: "PUT", body: flight }],
+    ["flight-rings", "", session, { method: "PUT", body: members }],
+  ]);
+
+  const denied = [
+    await put("flights/venue_bookings", { ...flight, description: "Book Partner venues" }),
+    await put("flights/venue_bookings", { ...flight, minAppVersion: "5.23" }),
+    await put("flight-rings", { ...members, devs: ["9000000001", "9000000001"] }),
+    await put("flights/venue_bookings", flight, {
+      origin: "https://attacker.example",
+      "sec-fetch-site": "cross-site",
+    }),
+    await put("flights/venue_bookings?etag=stale", flight),
+    await put("flights/check", flight),
+  ];
+  assert.deepEqual(
+    denied.map((response) => response.status),
+    [400, 400, 400, 403, 404, 404],
+  );
+  assert.equal(calls.length, 4);
+});

@@ -16,7 +16,8 @@ export default function PartnerGate({ children }: { children: ReactNode }) {
 
   useEffect(() => {
     if (status !== 'signed_out') return;
-    const next = explicitSignOut ? '' : `?next=${encodeURIComponent(pathname)}`;
+    // The query string comes along, so a notification's deep link opens after signing in.
+    const next = explicitSignOut ? '' : `?next=${encodeURIComponent(`${pathname}${window.location.search}`)}`;
     router.replace(`/partner/login${next}`);
   }, [explicitSignOut, pathname, router, status]);
 
@@ -54,7 +55,9 @@ export function RequirePermission({
         <p className="mt-1 text-sm text-ink-muted">
           {feature === 'redeem' || feature === 'outlets'
             ? 'Your groups redeem online, so there’s no counter or outlets to manage here.'
-            : 'This page is for partners whose groups redeem online.'}{' '}
+            : feature === 'bookings'
+              ? 'Venue bookings happen at outlets, so they’re only for partners whose groups visit in person.'
+              : 'This page is for partners whose groups redeem online.'}{' '}
           Ask Lessgo if your setup has changed.
         </p>
         <Link href={homePathFor(session.user.role)} className={`${secondaryButtonClass} mt-6`}>
@@ -70,7 +73,7 @@ export function RequirePermission({
       <h1 className="mt-3 font-display text-xl font-bold text-ink">Not available for your login</h1>
       <p className="mt-1 text-sm text-ink-muted">
         {session.user.role === 'cashier'
-          ? 'Counter logins can redeem vouchers only. Ask your account owner for anything else.'
+          ? 'Counter logins can redeem vouchers and see their outlet’s bookings only. Ask your account owner for anything else.'
           : 'Only the account owner can open this page.'}
       </p>
       <Link href={homePathFor(session.user.role)} className={`${secondaryButtonClass} mt-6`}>

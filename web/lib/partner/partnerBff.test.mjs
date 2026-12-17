@@ -6,6 +6,7 @@ import {
   createPartnerBffHandlers,
   createPartnerGatewayCaller,
   PARTNER_BFF_MAX_BODY_BYTES,
+  PARTNER_MEDIA_IMAGE_MAX_BYTES,
   partnerGatewayHeaders,
   partnerPathSegments,
   partnerSessionCookie,
@@ -203,6 +204,7 @@ test('accepts only plain, shallow catch-all paths', () => {
     ['session'],
     ['logout'],
     ['applications'],
+    ['media'],
     'campaigns',
   ]) {
     assert.equal(partnerPathSegments(bad), null, JSON.stringify(bad));
@@ -279,6 +281,146 @@ test('public application logos require one same-origin image and forward multipa
   );
   assert.equal(invalidResponse.status, 400);
   assert.equal(calls.length, 0);
+});
+
+// ── Partner page media ──────────────────────────────────────────────────────
+
+function mediaForm(kind, file, fileName) {
+  const form = new FormData();
+  if (kind !== undefined) form.append('kind', kind);
+  if (file) form.append('file', file, fileName);
+  return form;
+}
+
+function mediaRequest(form, headers = withCookie(SAME_ORIGIN)) {
+  return new Request('http://local/api/partner/media', { method: 'POST', headers, body: form });
+}
+
+const jpeg = (content = 'jpg') => new Blob([content], { type: 'image/jpeg' });
+
+test('media uploads need a same-origin request with the partner session', async () => {
+  const form = mediaForm('cover', jpeg(), 'cover.jpg');
+  const anonymous = await bff.media(mediaRequest(form, SAME_ORIGIN));
+  assert.equal(anonymous.status, 401);
+  assert.equal((await anonymous.json()).code, 'unauthenticated');
+  assert.deepEqual(anonymous.headers.getSetCookie(), []);
+
+  const malformed = await bff.media(mediaRequest(form, withCookie(SAME_ORIGIN, 'bad;value')));
+  assert.equal(malformed.status, 401);
+  assert.match(malformed.headers.getSetCookie()[0], /^lessgo_partner_session=; .*Max-Age=0/);
+
+  const crossSite = await bff.media(
+    mediaRequest(form, withCookie({ origin: 'https://attacker.example', 'sec-fetch-site': 'cross-site' })),
+  );
+  assert.equal(crossSite.status, 403);
+  assert.equal(calls.length, 0);
+});
+
+test('media uploads refuse a bad kind, file type or size before calling out', async () => {
+  const twoFiles = mediaForm('gallery', jpeg(), 'a.jpg');
+  twoFiles.append('file', jpeg(), 'b.jpg');
+  const extraField = mediaForm('gallery', jpeg(), 'a.jpg');
+  extraField.append('title', 'Menu');
+  const cases = [
+    ['unknown kind', mediaForm('poster', jpeg(), 'a.jpg'), /logo, cover, gallery or brochure/],
+    ['no kind', mediaForm(undefined, jpeg(), 'a.jpg'), /exactly one file/],
+    ['no file', mediaForm('cover'), /exactly one file/],
+    ['two files', twoFiles, /exactly one file/],
+    ['extra field', extraField, /exactly one file/],
+    ['PDF as a gallery image', mediaForm('gallery', new Blob(['%PDF'], { type: 'application/pdf' }), 'menu.pdf'), /JPG, PNG or WebP image/],
+    ['GIF logo', mediaForm('logo', new Blob(['gif'], { type: 'image/gif' }), 'logo.gif'), /JPG, PNG or WebP image/],
+    ['ZIP brochure', mediaForm('brochure', new Blob(['zip'], { type: 'application/zip' }), 'menu.zip'), /PDF, JPG, PNG or WebP/],
+    ['empty image', mediaForm('cover', new Blob([], { type: 'image/jpeg' }), 'empty.jpg'), /10 MB or smaller/],
+    [
+      'image over 10 MB',
+      mediaForm('cover', new Blob([new Uint8Array(PARTNER_MEDIA_IMAGE_MAX_BYTES + 1)], { type: 'image/png' }), 'huge.png'),
+      /10 MB or smaller/,
+    ],
+  ];
+  for (const [label, form, message] of cases) {
+    const response = await bff.media(mediaRequest(form));
+    assert.equal(response.status, 400, label);
+    const body = await response.json();
+    assert.equal(body.code, 'invalid_input', label);
+    assert.match(body.message, message, label);
+  }
+  const json = await bff.media(post('http://local/api/partner/media', { kind: 'cover' }, withCookie(JSON_HEADERS)));
+  assert.equal(json.status, 415);
+  assert.equal(calls.length, 0);
+});
+
+test('media uploads forward kind and file with the session and return the stored URL', async () => {
+  const uploaded = {
+    url: 'https://assets.example/partner-media/ptr_brew_bros/party-menu.pdf',
+    kind: 'brochure',
+    fileName: 'party-menu.pdf',
+    contentType: 'application/pdf',
+    size: 4,
+  };
+  gatewayReply = { status: 201, body: uploaded };
+  const form = mediaForm('brochure', new Blob(['%PDF'], { type: 'application/pdf' }), 'party-menu.pdf');
+  const response = await bff.media(mediaRequest(form, withCookie({ ...SAME_ORIGIN, 'x-real-ip': '192.0.2.8' })));
+  assert.equal(response.status, 201);
+  assert.deepEqual(await response.json(), uploaded);
+  assert.equal(calls.length, 1);
+  const [call] = calls;
+  assert.equal(call.method, 'POST');
+  assert.equal(call.path, '/partner-media');
+  assert.equal(call.search, '');
+  assert.equal(call.body, undefined);
+  assert.equal(call.sessionToken, TOKEN);
+  assert.equal(call.clientIp, '192.0.2.8');
+  assert.deepEqual([...call.formData.keys()], ['kind', 'file']);
+  assert.equal(call.formData.get('kind'), 'brochure');
+  assert.equal(call.formData.get('file').name, 'party-menu.pdf');
+  assert.equal(call.formData.get('file').size, 4);
+  assert.deepEqual(partnerGatewayHeaders(call, 'portal-key', 'req-7'), {
+    'x-partner-portal-key': 'portal-key',
+    'x-request-id': 'req-7',
+    'x-partner-session': TOKEN,
+    'x-partner-client-ip': '192.0.2.8',
+  });
+
+  gatewayReply = { status: 401, body: { statusCode: 401, message: 'Session revoked.', code: 'unauthenticated' } };
+  const revoked = await bff.media(mediaRequest(mediaForm('gallery', jpeg(), 'patio.jpg')));
+  assert.equal(revoked.status, 401);
+  assert.deepEqual(await revoked.json(), gatewayReply.body);
+  assert.match(revoked.headers.getSetCookie()[0], /^lessgo_partner_session=; .*Max-Age=0/);
+});
+
+test('the gateway client sends media as multipart with the portal key, request id and session', async () => {
+  const seen = [];
+  const handlers = createPartnerBffHandlers({
+    enabled: () => true,
+    callGateway: createPartnerGatewayCaller({
+      env: () => ({ PARTNER_GATEWAY_URL: 'http://gw/', PARTNER_GATEWAY_KEY: 'portal-key' }),
+      fetch: async (url, init) => {
+        seen.push({ url, init });
+        return new Response(JSON.stringify({ url: 'https://assets.example/partner-media/cover.jpg', kind: 'cover' }), {
+          status: 201,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+      requestId: () => 'req-9',
+    }),
+    readJson: readBoundedJson,
+    secureCookies: () => false,
+    now: () => NOW,
+  });
+  const response = await handlers.media(mediaRequest(mediaForm('cover', jpeg(), 'cover.jpg')));
+  assert.equal(response.status, 201);
+  assert.equal((await response.json()).url, 'https://assets.example/partner-media/cover.jpg');
+  assert.equal(seen[0].url, 'http://gw/partner-media');
+  assert.equal(seen[0].init.method, 'POST');
+  // No content-type of our own: fetch adds the multipart boundary.
+  assert.deepEqual(seen[0].init.headers, {
+    'x-partner-portal-key': 'portal-key',
+    'x-request-id': 'req-9',
+    'x-partner-session': TOKEN,
+  });
+  assert.ok(seen[0].init.body instanceof FormData);
+  assert.equal(seen[0].init.body.get('kind'), 'cover');
+  assert.equal(seen[0].init.body.get('file').name, 'cover.jpg');
 });
 
 // ── Sign-in ─────────────────────────────────────────────────────────────────
@@ -579,6 +721,43 @@ test('bodiless actions forward without a body, even when Next supplies an empty 
   });
 });
 
+test('a DELETE forwards its JSON body to the gateway (turning a device’s notifications off)', async () => {
+  gatewayReply = { status: 200, body: { devices: 1 } };
+  const endpoint = 'https://fcm.googleapis.com/fcm/send/dGVzdC1lbmRwb2ludA';
+  const response = await bff.DELETE(
+    new Request('http://local/api/partner/notifications/push-subscriptions', {
+      method: 'DELETE',
+      headers: withCookie(JSON_HEADERS),
+      body: JSON.stringify({ endpoint }),
+    }),
+    context('notifications', 'push-subscriptions'),
+  );
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { devices: 1 });
+  assert.deepEqual(calls[0], {
+    method: 'DELETE',
+    path: '/partner/notifications/push-subscriptions',
+    search: '',
+    body: { endpoint },
+    sessionToken: TOKEN,
+    clientIp: undefined,
+  });
+
+  const seen = [];
+  const caller = createPartnerGatewayCaller({
+    env: () => ({ PARTNER_GATEWAY_URL: 'http://localhost:8090', PARTNER_GATEWAY_KEY: 'portal-key' }),
+    fetch: async (url, init) => {
+      seen.push({ url, init });
+      return new Response(JSON.stringify({ devices: 0 }), { status: 200, headers: { 'content-type': 'application/json' } });
+    },
+    requestId: () => 'req-7',
+  });
+  await caller(calls[0]);
+  assert.equal(seen[0].init.method, 'DELETE');
+  assert.equal(seen[0].init.headers['content-type'], 'application/json');
+  assert.equal(seen[0].init.body, JSON.stringify({ endpoint }));
+});
+
 test('passes upstream errors, validation details and 204s through; a 401 clears the cookie', async () => {
   const details = { offer: ['Pick a discount.'], audience: ['Widen the audience.'] };
   gatewayReply = { status: 422, body: { statusCode: 422, message: 'Fix the highlighted steps.', code: 'validation', details } };
@@ -619,10 +798,11 @@ test('every route is a 404 while the portal is disabled', async () => {
     bff.logout(new Request('http://local/api/partner/logout', { method: 'POST', headers: withCookie(SAME_ORIGIN) })),
     bff.GET(new Request('http://local/api/partner/team', { headers: withCookie() }), context('team')),
     bff.DELETE(new Request('http://local/api/partner/team', { method: 'DELETE', headers: withCookie(SAME_ORIGIN) }), context('team')),
+    bff.media(mediaRequest(mediaForm('cover', jpeg(), 'cover.jpg'))),
   ]);
   assert.deepEqual(
     responses.map((response) => response.status),
-    [404, 404, 404, 404, 404, 404],
+    [404, 404, 404, 404, 404, 404, 404],
   );
   assert.equal(calls.length, 0);
 });

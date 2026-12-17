@@ -1,7 +1,10 @@
 import { faq, site } from '@content/site';
 import { ANDROID_APP_URL, IOS_APP_URL } from '@web/lib/config';
 
-/** Renders a JSON-LD block. Data is authored in this repo, never user input. */
+/**
+ * Renders a JSON-LD block. `<` is escaped, so text partners wrote (public
+ * venue pages) can't end the script element early.
+ */
 export function JsonLd({ data }: { data: Record<string, unknown> }) {
   return (
     <script

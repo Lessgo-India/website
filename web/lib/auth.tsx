@@ -10,7 +10,7 @@ import React, {
 } from 'react';
 import { usePathname } from 'next/navigation';
 import { isFirebaseConfigured } from './config';
-import { isInternalToolPath } from './internalRoutes';
+import { isCheckoutPath, isInternalToolPath } from './internalRoutes';
 import {
   getFirebaseAuth,
   onAuthStateChanged,
@@ -48,8 +48,9 @@ function phoneToUserId(user: User | null): string | null {
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
-  // Admin and partner tools have their own sign-in; skip consumer Firebase auth.
-  const isAdminRoute = isInternalToolPath(pathname);
+  // Admin and partner tools have their own sign-in, and the venue checkout
+  // needs none; skip consumer Firebase auth there.
+  const isAdminRoute = isInternalToolPath(pathname) || isCheckoutPath(pathname);
   const [user, setUser] = useState<User | null>(null);
   // When Firebase isn't configured we are immediately "ready" with no session.
   const [ready, setReady] = useState<boolean>(!isFirebaseConfigured);

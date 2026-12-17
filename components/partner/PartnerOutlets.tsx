@@ -1,23 +1,46 @@
 'use client';
 
-import { useMemo, useState, type FormEvent } from 'react';
-import { AlertTriangle, ExternalLink, Loader2, MapPin, Pause, Play, Plus, Store, X } from 'lucide-react';
-import { getGeoDistrict, getGeoState, INDIA_GEO, normalisePincode, statesForPincode } from '@web/lib/partner/indiaGeo';
+import Link from 'next/link';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import {
+  AlertTriangle,
+  CheckCircle2,
+  ExternalLink,
+  Loader2,
+  MapPin,
+  Pause,
+  Pencil,
+  Play,
+  Plus,
+  Save,
+  Store,
+  Trash2,
+  X,
+} from 'lucide-react';
+import { getGeoDistrict, getGeoState, INDIA_GEO, normalisePincode, statesForPincode } from '@web/lib/partner/indiaGeo';
+import { blockerLinks, removalConsequences, removalResultSummary } from '@web/lib/partner/outletRemoval';
+import {
+  conflictingBookingRefs,
   createPartnerOutlet,
+  getOutletRemovalCheck,
   listPartnerCampaigns,
   listPartnerOutlets,
   outletPinWarning,
   outletProblem,
+  PartnerApiError,
+  removePartnerOutlet,
   setOutletStatus,
+  updatePartnerOutlet,
   type OutletInput,
 } from '@web/lib/partner/partnerApi';
 import { can } from '@web/lib/partner/rules';
 import { geoName } from '@web/lib/partner/targetingText';
-import type { PartnerOutlet } from '@web/lib/partner/types';
+import type { OutletRemovalBlocker, OutletRemovalResult, PartnerCampaign, PartnerOutlet } from '@web/lib/partner/types';
 import { useSignedInPartner } from './PartnerSessionProvider';
 import {
+  AffectedBookingRefs,
   Card,
+  Dialog,
   EmptyState,
   ErrorNote,
   hintClass,
@@ -30,6 +53,11 @@ import {
 } from './ui';
 import { usePartnerQuery } from './usePartnerQuery';
 
+const smallButtonClass =
+  'inline-flex min-h-9 items-center gap-1.5 rounded-full border border-line-strong px-3 text-xs font-semibold text-ink hover:bg-surface-2 disabled:opacity-50';
+const destructiveButtonClass =
+  'inline-flex min-h-11 items-center justify-center gap-2 rounded-full bg-down px-5 text-sm font-semibold text-white transition-opacity hover:opacity-90 disabled:pointer-events-none disabled:opacity-55';
+
 export default function PartnerOutlets() {
   const session = useSignedInPartner();
   const canWrite = can(session.user.role, 'outlets.write');
@@ -39,8 +67,12 @@ export default function PartnerOutlets() {
   }, session.partner.id);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<PartnerOutlet | null>(null);
+  const [removing, setRemoving] = useState<PartnerOutlet | null>(null);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
+  const formRef = useRef<HTMLDivElement>(null);
 
   const outlets = useMemo(() => query.data?.outlets ?? [], [query.data]);
   const selected = outlets.find((outlet) => outlet.id === selectedId) ?? outlets[0];
@@ -49,14 +81,22 @@ export default function PartnerOutlets() {
       (campaign) => ['live', 'scheduled', 'paused'].includes(campaign.status) && campaign.outletIds.includes(outletId),
     ).length;
 
+  useEffect(() => {
+    if (adding || editing) formRef.current?.scrollIntoView({ block: 'start', behavior: 'smooth' });
+  }, [adding, editing]);
+
+  function replaceOutlet(updated: PartnerOutlet) {
+    query.setData((current) =>
+      current ? { ...current, outlets: current.outlets.map((item) => (item.id === updated.id ? { ...updated } : item)) } : current,
+    );
+  }
+
   async function toggle(outlet: PartnerOutlet) {
     setBusyId(outlet.id);
     setActionError(null);
+    setNotice(null);
     try {
-      const updated = await setOutletStatus(session, outlet.id, outlet.status === 'active' ? 'paused' : 'active');
-      query.setData((current) =>
-        current ? { ...current, outlets: current.outlets.map((item) => (item.id === updated.id ? { ...updated } : item)) } : current,
-      );
+      replaceOutlet(await setOutletStatus(session, outlet.id, outlet.status === 'active' ? 'paused' : 'active'));
     } catch (caught) {
       setActionError((caught as Error).message);
     } finally {
@@ -70,8 +110,15 @@ export default function PartnerOutlets() {
         title="Outlets"
         description="Venues where groups can redeem. When a campaign is limited to outlets, the app’s location picker shows only these, with map pins."
         actions={
-          canWrite && !adding ? (
-            <button type="button" onClick={() => setAdding(true)} className={primaryButtonClass}>
+          canWrite && !adding && !editing ? (
+            <button
+              type="button"
+              onClick={() => {
+                setAdding(true);
+                setNotice(null);
+              }}
+              className={primaryButtonClass}
+            >
               <Plus className="h-4 w-4" aria-hidden="true" />
               Add outlet
             </button>
@@ -84,19 +131,50 @@ export default function PartnerOutlets() {
           <ErrorNote message={actionError} />
         </div>
       ) : null}
+      {notice ? (
+        <p role="status" className="mb-4 flex items-center gap-2 rounded-md border border-ok bg-ok-tint px-4 py-3 text-sm text-ink">
+          <CheckCircle2 className="h-4 w-4 flex-none text-ok" aria-hidden="true" />
+          {notice}
+        </p>
+      ) : null}
       {!query.data && query.loading ? <LoadingBlock /> : null}
 
-      {adding ? (
-        <div className="mb-6">
-          <AddOutletForm
-            onCancel={() => setAdding(false)}
-            onCreated={(outlet) => {
-              query.setData((current) => (current ? { ...current, outlets: [...current.outlets, outlet] } : current));
+      {adding || editing ? (
+        <div ref={formRef} className="mb-6 scroll-mt-24">
+          <OutletForm
+            key={editing?.id ?? 'new'}
+            outlet={editing}
+            onCancel={() => {
+              setAdding(false);
+              setEditing(null);
+            }}
+            onSaved={(outlet) => {
+              if (editing) {
+                replaceOutlet(outlet);
+                setNotice(`Saved “${outlet.name}”.`);
+              } else {
+                query.setData((current) => (current ? { ...current, outlets: [...current.outlets, outlet] } : current));
+              }
               setSelectedId(outlet.id);
               setAdding(false);
+              setEditing(null);
             }}
           />
         </div>
+      ) : null}
+
+      {removing ? (
+        <RemoveOutletDialog
+          outlet={removing}
+          campaigns={query.data?.campaigns ?? []}
+          onClose={() => setRemoving(null)}
+          onRemoved={(result) => {
+            query.setData((current) =>
+              current ? { ...current, outlets: current.outlets.filter((item) => item.id !== result.outlet.id) } : current,
+            );
+            if (selectedId === result.outlet.id) setSelectedId(null);
+          }}
+        />
       ) : null}
 
       {query.data ? (
@@ -134,12 +212,26 @@ export default function PartnerOutlets() {
                         </span>
                       </button>
                       {canWrite ? (
-                        <div className="mt-3 flex justify-end border-t border-line pt-3">
+                        <div className="mt-3 flex flex-wrap justify-end gap-2 border-t border-line pt-3">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditing(outlet);
+                              setAdding(false);
+                              setNotice(null);
+                            }}
+                            disabled={busyId === outlet.id}
+                            aria-label={`Edit ${outlet.name}`}
+                            className={smallButtonClass}
+                          >
+                            <Pencil className="h-3.5 w-3.5" aria-hidden="true" />
+                            Edit
+                          </button>
                           <button
                             type="button"
                             onClick={() => toggle(outlet)}
                             disabled={busyId === outlet.id}
-                            className="inline-flex min-h-9 items-center gap-1.5 rounded-full border border-line-strong px-3 text-xs font-semibold text-ink hover:bg-surface-2 disabled:opacity-50"
+                            className={smallButtonClass}
                           >
                             {busyId === outlet.id ? (
                               <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
@@ -149,6 +241,19 @@ export default function PartnerOutlets() {
                               <Play className="h-3.5 w-3.5" aria-hidden="true" />
                             )}
                             {outlet.status === 'active' ? 'Pause outlet' : 'Reactivate'}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setRemoving(outlet);
+                              setNotice(null);
+                            }}
+                            disabled={busyId === outlet.id}
+                            aria-label={`Remove ${outlet.name}`}
+                            className={`${smallButtonClass} hover:border-down hover:text-down`}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" aria-hidden="true" />
+                            Remove
                           </button>
                         </div>
                       ) : null}
@@ -201,17 +306,28 @@ export function OutletMap({ coordinates, label }: { coordinates: readonly [numbe
   );
 }
 
-function AddOutletForm({ onCancel, onCreated }: { onCancel: () => void; onCreated: (outlet: PartnerOutlet) => void }) {
+/** Add an outlet, or (`outlet`) edit one — every field, with the same checks. */
+function OutletForm({
+  outlet,
+  onCancel,
+  onSaved,
+}: {
+  outlet: PartnerOutlet | null;
+  onCancel: () => void;
+  onSaved: (outlet: PartnerOutlet) => void;
+}) {
   const session = useSignedInPartner();
-  const [name, setName] = useState(`${session.partner.brandName} – `);
-  const [address, setAddress] = useState('');
-  const [pincode, setPincode] = useState('');
-  const [stateCode, setStateCode] = useState('');
-  const [districtId, setDistrictId] = useState('');
-  const [lat, setLat] = useState('');
-  const [lng, setLng] = useState('');
+  const [name, setName] = useState(outlet?.name ?? `${session.partner.brandName} – `);
+  const [address, setAddress] = useState(outlet?.address ?? '');
+  const [pincode, setPincode] = useState(outlet?.pincode ?? '');
+  const [stateCode, setStateCode] = useState(outlet?.stateCode ?? '');
+  const [districtId, setDistrictId] = useState(outlet?.districtId ?? '');
+  const [lat, setLat] = useState(outlet ? String(outlet.coordinates[0]) : '');
+  const [lng, setLng] = useState(outlet ? String(outlet.coordinates[1]) : '');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  /** Upcoming bookings a 409 bookings_exist says keep the outlet where it is. */
+  const [conflictRefs, setConflictRefs] = useState<string[]>([]);
 
   const pinStates = pincode.length === 6 ? statesForPincode(pincode) : [];
   const state = stateCode ? getGeoState(stateCode) : undefined;
@@ -240,6 +356,7 @@ function AddOutletForm({ onCancel, onCreated }: { onCancel: () => void; onCreate
   async function submit(event: FormEvent) {
     event.preventDefault();
     setError(null);
+    setConflictRefs([]);
     if (!coordinates) {
       setError('Drop the pin: pick a district or enter latitude and longitude.');
       return;
@@ -252,16 +369,17 @@ function AddOutletForm({ onCancel, onCreated }: { onCancel: () => void; onCreate
     }
     setBusy(true);
     try {
-      onCreated(await createPartnerOutlet(session, input));
+      onSaved(outlet ? await updatePartnerOutlet(session, outlet.id, input) : await createPartnerOutlet(session, input));
     } catch (caught) {
       setError((caught as Error).message);
+      setConflictRefs(conflictingBookingRefs(caught));
       setBusy(false);
     }
   }
 
   return (
     <Card
-      title="Add an outlet"
+      title={outlet ? `Edit “${outlet.name}”` : 'Add an outlet'}
       action={
         <button type="button" onClick={onCancel} className="inline-flex h-9 w-9 items-center justify-center rounded-md text-ink-muted hover:bg-surface-2" aria-label="Close">
           <X className="h-4 w-4" aria-hidden="true" />
@@ -357,11 +475,25 @@ function AddOutletForm({ onCancel, onCreated }: { onCancel: () => void; onCreate
               {pinWarning}
             </p>
           ) : null}
-          {error ? <ErrorNote message={error} /> : null}
+          {outlet ? (
+            <p className={hintClass}>
+              A new name also shows on its upcoming bookings. Moving it to another district or pin waits until its upcoming bookings
+              are over or cancelled.
+            </p>
+          ) : null}
+          {error ? (
+            <ErrorNote message={error} details={conflictRefs.length > 0 ? <AffectedBookingRefs refs={conflictRefs} /> : undefined} />
+          ) : null}
           <div className="flex gap-3">
             <button type="submit" disabled={busy} className={primaryButtonClass}>
-              {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Plus className="h-4 w-4" aria-hidden="true" />}
-              Save outlet
+              {busy ? (
+                <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              ) : outlet ? (
+                <Save className="h-4 w-4" aria-hidden="true" />
+              ) : (
+                <Plus className="h-4 w-4" aria-hidden="true" />
+              )}
+              {outlet ? 'Save changes' : 'Save outlet'}
             </button>
             <button type="button" onClick={onCancel} disabled={busy} className={secondaryButtonClass}>
               Cancel
@@ -370,7 +502,7 @@ function AddOutletForm({ onCancel, onCreated }: { onCancel: () => void; onCreate
         </div>
         <div>
           {coordinates ? (
-            <OutletMap coordinates={coordinates} label={name || 'new outlet'} />
+            <OutletMap coordinates={coordinates} label={name || (outlet ? outlet.name : 'new outlet')} />
           ) : (
             <div className="flex h-80 items-center justify-center rounded-md border border-dashed border-line-strong text-sm text-ink-muted">
               Pick a district to drop the pin
@@ -379,5 +511,147 @@ function AddOutletForm({ onCancel, onCreated }: { onCancel: () => void; onCreate
         </div>
       </form>
     </Card>
+  );
+}
+
+/**
+ * Remove an outlet (owners): what it affects comes from GET …/removal. While
+ * counter staff work there or a running campaign has no other open outlet, it
+ * explains how to clear that instead of offering the removal.
+ */
+function RemoveOutletDialog({
+  outlet,
+  campaigns,
+  onClose,
+  onRemoved,
+}: {
+  outlet: PartnerOutlet;
+  campaigns: readonly PartnerCampaign[];
+  onClose: () => void;
+  onRemoved: (result: OutletRemovalResult) => void;
+}) {
+  const session = useSignedInPartner();
+  const check = usePartnerQuery(() => getOutletRemovalCheck(session, outlet.id), `${outlet.id}:removal`);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  /** From a 409 outlet_in_use when something changed after the check. */
+  const [lateBlockers, setLateBlockers] = useState<OutletRemovalBlocker[] | null>(null);
+  const [result, setResult] = useState<OutletRemovalResult | null>(null);
+  const headlines = useMemo(() => Object.fromEntries(campaigns.map((campaign) => [campaign.id, campaign.headline])), [campaigns]);
+  const blockers = lateBlockers ?? check.data?.blockers ?? [];
+
+  async function remove() {
+    setBusy(true);
+    setError(null);
+    try {
+      const removed = await removePartnerOutlet(session, outlet.id);
+      setResult(removed);
+      onRemoved(removed);
+    } catch (caught) {
+      const details = caught instanceof PartnerApiError ? (caught.rawDetails as { blockers?: OutletRemovalBlocker[] } | undefined) : undefined;
+      if (caught instanceof PartnerApiError && caught.code === 'outlet_in_use' && details?.blockers?.length) {
+        setLateBlockers(details.blockers);
+      } else {
+        setError((caught as Error).message);
+      }
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (result) {
+    const summary = removalResultSummary(result);
+    return (
+      <Dialog
+        open
+        title="Outlet removed"
+        onClose={onClose}
+        footer={
+          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+            {summary.needsVenueBookings ? (
+              <Link href="/partner/venue-bookings" className={secondaryButtonClass}>
+                Open Venue bookings
+              </Link>
+            ) : null}
+            <button type="button" onClick={onClose} className={primaryButtonClass}>
+              Done
+            </button>
+          </div>
+        }
+      >
+        <ul className="space-y-2 text-sm text-ink" aria-label="What happened">
+          {summary.lines.map((line) => (
+            <li key={line} className="flex gap-2">
+              <CheckCircle2 className="mt-0.5 h-4 w-4 flex-none text-ok" aria-hidden="true" />
+              {line}
+            </li>
+          ))}
+        </ul>
+      </Dialog>
+    );
+  }
+
+  const blocked = blockers.length > 0;
+  return (
+    <Dialog
+      open
+      title={`Remove “${outlet.name}”?`}
+      description={blocked ? 'It can’t be removed yet.' : undefined}
+      onClose={onClose}
+      busy={busy}
+      footer={
+        <div className="space-y-3">
+          {error ? <ErrorNote message={error} /> : null}
+          <div className="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+            <button type="button" onClick={onClose} disabled={busy} className={secondaryButtonClass}>
+              {blocked ? 'Close' : 'Cancel'}
+            </button>
+            {check.data && !blocked ? (
+              <button type="button" onClick={() => void remove()} disabled={busy} className={destructiveButtonClass}>
+                {busy ? <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" /> : <Trash2 className="h-4 w-4" aria-hidden="true" />}
+                Remove outlet
+              </button>
+            ) : null}
+          </div>
+        </div>
+      }
+    >
+      {check.error && !check.data ? (
+        <ErrorNote message={check.error} onRetry={check.reload} />
+      ) : !check.data ? (
+        <p role="status" className="flex items-center gap-2 py-4 text-sm text-ink-muted">
+          <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+          Checking what it affects…
+        </p>
+      ) : blocked ? (
+        <ul className="space-y-3" aria-label="Why it can’t be removed yet">
+          {blockers.map((blocker) => (
+            <li key={blocker.code} className="rounded-md border border-warn bg-warn-tint px-3 py-2.5 text-sm text-ink">
+              <p className="flex gap-2">
+                <AlertTriangle className="mt-0.5 h-4 w-4 flex-none text-warn" aria-hidden="true" />
+                {blocker.message}
+              </p>
+              <p className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 pl-6">
+                {blockerLinks(blocker, headlines).map((link) => (
+                  <Link key={link.href} href={link.href} className="font-semibold text-profile hover:underline">
+                    {link.label}
+                  </Link>
+                ))}
+              </p>
+            </li>
+          ))}
+        </ul>
+      ) : (
+        <>
+          <p className="text-sm text-ink">Removing it:</p>
+          <ul className="mt-2 list-disc space-y-1.5 pl-5 text-sm text-ink" aria-label="What happens">
+            {removalConsequences(check.data).map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+          <p className="mt-3 text-xs text-ink-muted">This can’t be undone — add the outlet again if it reopens.</p>
+        </>
+      )}
+    </Dialog>
   );
 }

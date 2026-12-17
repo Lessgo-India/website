@@ -354,6 +354,42 @@ export const notFound = {
   ],
 } as const;
 
+/** Public Partner pages: /venues and /venues/<handle> (the content comes from each partner). */
+export const venues = {
+  index: {
+    eyebrow: 'On Lessgo',
+    title: 'Places to go with your group',
+    body: 'Cafés, rooftops, bowling alleys and more that welcome groups. See their hours, outlets and offers — then plan the hangout and book in the Lessgo app.',
+    empty: 'No venues are listed yet. Check back soon.',
+    unavailable: 'We couldn’t load the venues right now. Please try again in a moment.',
+  },
+  page: {
+    bookCta: 'Book in the Lessgo app',
+    appTitle: 'Plan it in the Lessgo app',
+    appBody: 'Invite your friends, pick a time together, book a table or slot and claim live offers — all in one place.',
+    offersTitle: 'Offers on Lessgo',
+    offersBody: 'Claim them in the Lessgo app when you plan your visit.',
+    aboutTitle: 'About',
+    galleryTitle: 'Photos',
+    brochuresTitle: 'Menus & brochures',
+    hoursTitle: 'Opening hours',
+    closed: 'Closed',
+    outletsTitle: 'Outlets',
+    directions: 'Directions',
+    bookable: 'Book in the app',
+    regionsTitle: 'Where you’ll find them',
+    contactTitle: 'Contact',
+    amenitiesTitle: 'Good to know',
+    costForTwo: 'for two',
+    allVenues: 'All venues',
+  },
+  notFound: {
+    title: 'This venue isn’t on Lessgo',
+    body: 'The page may have moved, or the venue isn’t taking groups through Lessgo right now.',
+    cta: 'See all venues',
+  },
+} as const;
+
 export const footer = {
   blurb: 'Lessgo turns messy group chats into plans that actually happen — RSVP, split, settle, done.',
   columns: [
@@ -363,6 +399,7 @@ export const footer = {
         { label: 'Home', href: '/' },
         { label: 'Features', href: '/features' },
         { label: 'How it works', href: '/#events' },
+        { label: 'Venues', href: '/venues' },
         { label: 'Get the app', href: '/download' },
         { label: 'What’s new', href: '/whats-new' },
       ],

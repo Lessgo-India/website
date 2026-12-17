@@ -14,7 +14,13 @@ export const CONSENT_STORAGE_KEY = 'lessgo.consent.analytics';
 export type Consent = 'granted' | 'denied';
 
 export function isAnalyticsSuppressedPath(pathname: string): boolean {
-  return pathname === '/delete-account' || pathname.startsWith('/delete-account/');
+  return (
+    pathname === '/delete-account' ||
+    pathname.startsWith('/delete-account/') ||
+    // The venue checkout carries the guest's payment session in its URL.
+    pathname === '/pay' ||
+    pathname.startsWith('/pay/')
+  );
 }
 
 type PostHog = {

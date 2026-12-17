@@ -16,10 +16,12 @@
  *
  * The admin BFF allowlists exactly these (web/lib/adminGatewayPolicy.js, with
  * shape checks on every body):
- *   GET   partners, partners/:id, partner-handles/:handle
+ *   GET   partners, partners/:id, partner-handles/:handle,
+ *         partners/:id/venue?days, venues/stats?days
  *   POST  partners, partners/logo (multipart), partners/:id/logins,
  *         partners/:id/logins/:userId/reset-password, campaigns/:id/review,
  *         partners/:id/integrations/:channel/{approve (no body), rollback}
+ *   PUT   partners/:id/venue/visibility
  *   PATCH partners/:id, partners/:id/logins/:userId, partners/:id/channels
  *
  * Set NEXT_PUBLIC_PARTNER_PORTAL_BACKEND=true to use the implemented gateway
@@ -35,7 +37,8 @@ import {
   REDEMPTION_CHANNELS,
   type OnlineChannel,
 } from './partner/channels';
-import { PARTNER_PORTAL_CONFIG, partnerLoginUrl } from './partner/config';
+import { PARTNER_PORTAL_CONFIG } from './partner/config';
+import { applyTemporaryCredential, describeDispatch, mintTemporaryPassword, mobileOrUndefined } from './partner/demoLogins';
 import {
   demoPause as pause,
   demoStore as store,
@@ -43,34 +46,35 @@ import {
   recordAudit,
   resetDemoStore,
   saveDemoStore as persist,
-  sha256Hex,
   toPartnerLogin,
   type DemoState,
 } from './partner/demoStore';
 import { dummyVouchers } from './partner/dummyData';
+import { demoAdminVenueOverview, demoAdminVenueStats, demoPageExists } from './partner/dummyVenueAdmin';
+import { demoVenueRecordFor } from './partner/dummyVenues';
 import {
   baseUserId,
-  generateTemporaryPassword,
   hasOnboardingErrors,
   isHttpsWebsite,
   isValidEmail,
   isValidIndianMobile,
   normaliseGstin,
   normaliseIndianMobile,
-  TEMPORARY_PASSWORD_TTL_MS,
   uniqueUserId,
   validateOnboarding,
 } from './partner/onboarding';
 import type {
   AdminGoLiveRequest,
   AdminPartnerBadge,
+  AdminVenueOverview,
+  AdminVenueStats,
+  AdminVenueVisibilityInput,
   AdminPartnerDetail,
   AdminPartnerSummary,
   AdminPartnersOverview,
   BookingIntegration,
   CampaignReviewDecision,
   CheckoutIntegration,
-  CredentialDispatch,
   IssuedCredential,
   NewPartnerLoginInput,
   PartnerAccount,
@@ -152,60 +156,6 @@ function userOr404(state: DemoState, partnerId: string, userId: string): Partner
   return found;
 }
 
-interface MintedPassword {
-  temporaryPassword: string;
-  passwordHash: string;
-}
-
-/**
- * Generates and hashes a temporary password. Call it before reading the
- * store: everything after the read stays synchronous, so a write from another
- * tab can't land between reading and saving.
- */
-async function mintTemporaryPassword(): Promise<MintedPassword> {
-  const temporaryPassword = generateTemporaryPassword(randomBytes);
-  return { temporaryPassword, passwordHash: await sha256Hex(temporaryPassword) };
-}
-
-/** Replaces the login's password with `minted` (signing it out) and "sends" it. */
-function applyTemporaryCredential(
-  state: DemoState,
-  user: PartnerUser,
-  minted: MintedPassword,
-  dispatch: { email: boolean },
-): IssuedCredential {
-  const now = Date.now();
-  const expiresAt = new Date(now + TEMPORARY_PASSWORD_TTL_MS).toISOString();
-  const previous = state.credentials[user.userId];
-  state.credentials[user.userId] = {
-    passwordHash: minted.passwordHash,
-    mustChangePassword: true,
-    temporaryExpiresAt: expiresAt,
-    status: previous?.status ?? 'active',
-    issuedAt: new Date(now).toISOString(),
-    ...(previous?.lastSignInAt ? { lastSignInAt: previous.lastSignInAt } : {}),
-    // Any open portal session — or half-finished first sign-in — ends now.
-    sessionsRevokedAt: new Date(now).toISOString(),
-  };
-  // The offers service emails these over SMTP, always to the address stored
-  // on the login; the dummy marks them queued and sends nothing.
-  const sent: CredentialDispatch[] = [];
-  if (dispatch.email) sent.push({ channel: 'email', to: user.email, status: 'queued' });
-  return { userId: user.userId, temporaryPassword: minted.temporaryPassword, expiresAt, loginUrl: partnerLoginUrl(), dispatch: sent };
-}
-
-/** "98450 12345" → "9845012345" when it's a valid mobile, else undefined. */
-function mobileOrUndefined(input: string | undefined): string | undefined {
-  return input && isValidIndianMobile(input) ? normaliseIndianMobile(input) : undefined;
-}
-
-function describeDispatch(credential: IssuedCredential): string {
-  if (credential.dispatch.length === 0) return 'nothing sent — shared manually';
-  return credential.dispatch
-    .map((item) => (item.status === 'failed' ? `email to ${item.to} failed` : `emailed ${item.to}`))
-    .join(', ');
-}
-
 // ── Reads ───────────────────────────────────────────────────────────────────
 
 /**
@@ -231,7 +181,8 @@ export async function getAdminPartnersOverview(): Promise<AdminPartnersOverview>
       partner,
       logins: members.length,
       pendingLogins: credentials.filter((credential) => credential.mustChangePassword && credential.status === 'active').length,
-      outlets: state.outlets.filter((outlet) => outlet.partnerId === partner.id).length,
+      // Removed (archived) outlets don't count.
+      outlets: state.outlets.filter((outlet) => outlet.partnerId === partner.id && outlet.status !== 'removed').length,
       liveCampaigns: campaigns.filter((campaign) => campaign.status === 'live').length,
       inReview: campaigns.filter((campaign) => campaign.status === 'in_review').length,
       ...(lastSignInAt ? { lastSignInAt } : {}),
@@ -825,13 +776,19 @@ export async function rollbackIntegration(
 
 // ── Campaign review ─────────────────────────────────────────────────────────
 
+/** 409 review_stale: the offers service's message. */
+const REVIEW_STALE_MESSAGE = 'The partner changed this campaign since you opened it. Reload to review the latest version.';
+
 /**
  * Approve a submitted campaign (→ scheduled, or live if it has started) or
- * send it back with a note the partner sees.
+ * send it back with a note the partner sees. `reviewRevision` pins the
+ * decision to the submission the admin looked at: a partner can withdraw a
+ * campaign under review and resubmit it, and then the decision is refused.
  *
  * BACKEND: POST /admin/campaigns/:id/review CampaignReviewDecision
- *   → PartnerCampaign | 409 not_in_review | 409 integration_not_live (an
- *   online campaign whose channel Lessgo hasn't approved for production)
+ *   → PartnerCampaign | 409 not_in_review | 409 review_stale (the partner
+ *   changed it since — reload it) | 409 integration_not_live (an online
+ *   campaign whose channel Lessgo hasn't approved for production)
  */
 export async function reviewPartnerCampaign(
   campaignId: string,
@@ -849,7 +806,10 @@ export async function reviewPartnerCampaign(
   const state = store();
   const campaign = state.campaigns.find((candidate) => candidate.id === campaignId);
   if (!campaign) throw new ApiError('Campaign not found.', 404);
-  if (campaign.status !== 'in_review') throw new ApiError('This campaign isn’t waiting for review.', 409);
+  if (campaign.status !== 'in_review') throw new ApiError('This campaign isn’t waiting for review.', 409, 'not_in_review');
+  if (decision.reviewRevision !== undefined && decision.reviewRevision !== campaign.reviewRevision) {
+    throw new ApiError(REVIEW_STALE_MESSAGE, 409, 'review_stale');
+  }
   const partner = partnerOr404(state, campaign.partnerId);
   const now = Date.now();
   const nowIso = new Date(now).toISOString();
@@ -900,4 +860,113 @@ export async function resetPartnersDemo(): Promise<void> {
   if (backendEnabled()) return;
   resetDemoStore();
   await pause(150);
+}
+
+// ── Partner pages & venue bookings ──────────────────────────────────────────
+
+/** Days of booking stats in the admin views (the offers service allows 1–365). */
+export const VENUE_STATS_WINDOWS = [7, 30, 90] as const;
+
+/**
+ * A partner's Partner page (published, hidden, what's missing), each outlet's
+ * booking setup and why guests can't book it, and booking stats for the last
+ * `days`.
+ *
+ * BACKEND: GET /admin/partners/:id/venue?days → AdminVenueOverview
+ */
+export async function getAdminVenueOverview(partnerId: string, days = 30): Promise<AdminVenueOverview> {
+  if (backendEnabled()) {
+    return adminRequest<AdminVenueOverview>(`/gateway/partners/${encodeURIComponent(partnerId)}/venue?days=${days}`);
+  }
+
+  await pause(250);
+  const state = store();
+  const account = partnerOr404(state, partnerId);
+  const now = Date.now();
+  const { record, changed } = demoVenueRecordFor(state, account, now);
+  if (changed) persist(state);
+  return structuredClone(
+    demoAdminVenueOverview({
+      account,
+      outlets: venueOutlets(state, partnerId),
+      record,
+      days,
+      now,
+    }),
+  );
+}
+
+/** The outlets a Partner page shows (removed ones are archived, as in the offers service). */
+function venueOutlets(state: DemoState, partnerId: string) {
+  return state.outlets.filter((outlet) => outlet.partnerId === partnerId && outlet.status !== 'removed');
+}
+
+/**
+ * Hide a Partner page from the app (moderation: not listed, no bookings,
+ * questions or event venues; the partner sees the reason and can still edit
+ * it) or show it again.
+ *
+ * BACKEND: PUT /admin/partners/:id/venue/visibility { hidden, reason? }
+ *   → AdminVenueOverview | 422 (hiding without a reason of 5+ characters, or
+ *   a partner without a page).
+ */
+export async function setAdminVenueVisibility(
+  partnerId: string,
+  input: AdminVenueVisibilityInput,
+  { actor }: AdminActor,
+): Promise<AdminVenueOverview> {
+  if (backendEnabled()) {
+    return adminRequest<AdminVenueOverview>(`/gateway/partners/${encodeURIComponent(partnerId)}/venue/visibility`, {
+      method: 'PUT',
+      body: input,
+    });
+  }
+
+  await pause(350);
+  const reason = (input.reason ?? '').trim();
+  if (input.hidden && reason.length < 5) throw new ApiError('Tell the partner why their page is hidden.', 422);
+  const state = store();
+  const account = partnerOr404(state, partnerId);
+  const now = Date.now();
+  const { record } = demoVenueRecordFor(state, account, now);
+  if (!demoPageExists(record)) throw new ApiError('This partner hasn’t made a Partner page.', 422);
+  if (input.hidden) {
+    record.hidden = { at: new Date(now).toISOString(), by: actor, reason: reason.slice(0, 300) };
+    recordAudit(state, { partnerId, actor, action: 'venue.hidden', detail: `Lessgo hid the Partner page: ${reason}` });
+  } else {
+    delete record.hidden;
+    recordAudit(state, { partnerId, actor, action: 'venue.unhidden', detail: 'Lessgo showed the Partner page again.' });
+  }
+  persist(state);
+  return structuredClone(
+    demoAdminVenueOverview({
+      account,
+      outlets: venueOutlets(state, partnerId),
+      record,
+      days: 30,
+      now,
+    }),
+  );
+}
+
+/**
+ * Partner pages, outlets taking bookings, bookings by status and the top
+ * partners across Lessgo, for the last `days`.
+ *
+ * BACKEND: GET /admin/venues/stats?days → AdminVenueStats
+ */
+export async function getAdminVenueStats(days = 30): Promise<AdminVenueStats> {
+  if (backendEnabled()) return adminRequest<AdminVenueStats>(`/gateway/venues/stats?days=${days}`);
+
+  await pause(250);
+  const state = store();
+  const now = Date.now();
+  let changed = false;
+  const partners = state.partners.map((account) => {
+    const result = demoVenueRecordFor(state, account, now);
+    changed ||= result.changed;
+    return { account, record: result.record };
+  });
+  if (changed) persist(state);
+  return demoAdminVenueStats({ partners, days, now });
 }

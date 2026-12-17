@@ -15,6 +15,7 @@ import {
   partnerSignOut,
 } from '@web/lib/partner/partnerApi';
 import { DEMO_STORE_KEY } from '@web/lib/partner/demoStore';
+import { forgetPushDevice } from '@web/lib/partner/pushDevice';
 import type { PartnerSession } from '@web/lib/partner/types';
 
 type Status = 'loading' | 'signed_out' | 'signed_in';
@@ -109,10 +110,13 @@ export function PartnerSessionProvider({ children }: { children: ReactNode }) {
     setState({ status: 'signed_in', session, explicitSignOut: false });
   }, []);
 
+  const current = state.session;
   const signOut = useCallback(async () => {
+    // While the session still exists: this device stops getting this login's alerts.
+    if (current) await forgetPushDevice(current);
     await partnerSignOut().catch(() => undefined);
     setState({ status: 'signed_out', session: null, explicitSignOut: true });
-  }, []);
+  }, [current]);
 
   const value = useMemo(() => ({ ...state, signedIn, signOut }), [state, signedIn, signOut]);
 

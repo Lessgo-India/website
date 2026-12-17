@@ -15,6 +15,7 @@ import { PLAN_DETAILS } from '@web/lib/partner/onboarding';
 import type { AdminGoLiveRequest, AdminPartnerSummary, PartnerStatus, RedemptionChannel } from '@web/lib/partner/types';
 import CampaignReviewCard from './CampaignReviewCard';
 import PartnerApplicationReviewCard from './PartnerApplicationReviewCard';
+import { VenueStatsCard } from './PartnerVenueAdmin';
 import { adminCard, adminInput, adminPrimaryButton, adminSecondaryButton, PartnerStatusBadge, SectionHeading } from './partnerAdminUi';
 
 const FILTERS: { value: 'all' | PartnerStatus; label: string }[] = [
@@ -121,11 +122,13 @@ export default function PartnersDirectory() {
         ) : (
           <div className="grid gap-4 xl:grid-cols-2">
             {reviewQueue.map((item) => (
-              <CampaignReviewCard key={item.campaign.id} item={item} onReviewed={() => query.reload()} />
+              <CampaignReviewCard key={item.campaign.id} item={item} onReviewed={() => query.reload()} onStale={query.reload} />
             ))}
           </div>
         )}
       </section>
+
+      <VenueStatsCard />
 
       <section aria-labelledby="partners-heading">
         <SectionHeading

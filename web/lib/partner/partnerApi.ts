@@ -11,7 +11,8 @@
  * which proxy to backend-offers-service (contract: offers-backend-spec §4–5).
  *
  * TODO(backend): once the offers service is live, delete the dummy branch of
- * every function below, demoStore.ts and dummyData.ts.
+ * every function below, demoStore.ts, dummyData.ts, dummyVenues.ts and
+ * dummyNotifications.ts.
  */
 import {
   channelIsLive,
@@ -22,6 +23,7 @@ import {
   type OnlineChannel,
 } from './channels';
 import { PARTNER_PORTAL_CONFIG, PARTNER_SUPPORT_EMAIL } from './config';
+import { applyTemporaryCredential, describeDispatch, mintTemporaryPassword, mobileOrUndefined } from './demoLogins';
 import {
   credentialAccepts,
   demoPause as pause,
@@ -45,10 +47,36 @@ import {
   rotateDeveloperCredentialIn,
 } from './developerCredentials';
 import { dummyDailySeries, dummyIntegrationTest } from './dummyData';
-import { getGeoDistrict, isPincodeInState, stateCodeOfDistrict } from './indiaGeo';
+import { DEMO_ALERT_RECIPIENTS, seedDemoInbox, type DemoNotificationRecord } from './dummyNotifications';
 import {
+  bookingsMovedOffGrid,
+  demoAvailability,
+  demoBookingActions,
+  demoCompleteness,
+  demoOnlineAccount,
+  demoRegions,
+  demoSetupProblems,
+  demoVenueRecordFor,
+  fitsGrid,
+  partnerCloseDemoBooking,
+  slotHasRoom,
+  upcomingDemoBookings,
+  type DemoVenueBooking,
+  type DemoVenueRecord,
+} from './dummyVenues';
+import { getGeoDistrict, isPincodeInState, normalisePincode, stateCodeOfDistrict } from './indiaGeo';
+import { normaliseMobile, onlinePaymentsStartProblems } from './onlinePayments';
+import { baseUserId, isValidEmail, isValidIndianMobile, uniqueUserId } from './onboarding';
+import { partnerMediaError, type PartnerMediaKind, type PartnerMediaUpload } from './partnerMedia';
+import { DEFAULT_ANALYTICS_DAYS, MAX_ANALYTICS_DAYS, venueAnalytics } from './venueAnalytics';
+import {
+  campaignEndDateProblem,
+  can,
+  canChangeCampaignEnd,
+  canChangeCampaignStatus,
   computeDiscount,
   hasDraftErrors,
+  hasFeature,
   maskVoucherCode,
   newPasswordProblem,
   normaliseTargeting,
@@ -58,6 +86,9 @@ import {
   type CampaignDraft,
   type DraftErrors,
   type DraftStep,
+  type PartnerCampaignStatusChange,
+  type PartnerFeature,
+  type PartnerPermission,
 } from './rules';
 import type {
   BookingIntegration,
@@ -68,34 +99,91 @@ import type {
   DeveloperCredentials,
   DeveloperCredentialType,
   IntegrationTestRun,
+  IssuedCredential,
   OfferTargeting,
+  OnlinePaymentsStartInput,
+  OnlinePaymentsView,
+  OutletRemovalBlocker,
+  OutletRemovalCheck,
+  OutletRemovalResult,
   PartnerAccount,
+  PartnerBookingActionInput,
+  PartnerBookingSetupOutlet,
+  PartnerBookingSetupView,
   PartnerCampaign,
   PartnerChannelTotals,
   PartnerLogin,
+  PartnerNotification,
+  PartnerNotificationSettings,
+  PartnerNotificationSettingsInput,
+  PartnerNotificationsPage,
   PartnerOutlet,
   PartnerOverview,
+  PartnerPushSubscriptionInput,
   PartnerRedemption,
   PartnerSession,
   PartnerUser,
+  PartnerVenueBooking,
+  PartnerVenueQuery,
   PartnerVoucherLookup,
   RedemptionChannel,
   RevealedCredential,
+  TeamLoginInput,
+  TeamLoginPatch,
+  VenueAnalytics,
+  VenueAvailability,
+  VenueBookingSetup,
+  VenueBookingSetupInput,
+  VenueBookingStatus,
+  VenueDateOverrideInput,
+  VenuePayoutDetails,
+  VenuePayoutInput,
+  VenueProfile,
+  VenueProfileInput,
+  VenueProfileView,
+  VenueQueryStatus,
 } from './types';
+import {
+  addDays,
+  bookingSetupProblems,
+  BOOKING_SETUP_LIMITS,
+  dateOverrideProblem,
+  isAdvanceMode,
+  isDayString,
+  istDay,
+  joinList,
+  payoutProblems,
+  PUBLISH_REQUIREMENT_NOUNS,
+  venueProfileProblems,
+} from './venueRules';
 
 export class PartnerApiError extends Error {
   readonly status: number;
   readonly code: string;
   /** Field/step errors for validation failures. */
   readonly details?: DraftErrors;
+  /** The error's `details` as sent, e.g. { refs } for 409 bookings_exist. */
+  readonly rawDetails?: unknown;
 
-  constructor(message: string, status: number, code: string, details?: DraftErrors) {
+  constructor(message: string, status: number, code: string, details?: DraftErrors, rawDetails?: unknown) {
     super(message);
     this.name = 'PartnerApiError';
     this.status = status;
     this.code = code;
     this.details = details;
+    this.rawDetails = rawDetails;
   }
+}
+
+/**
+ * The booking refs ("LG-7KQ4M2") of a 409 `bookings_exist`: saving would move
+ * those active upcoming bookings off the slot grid (saveVenueProfile,
+ * saveBookingSetup). Empty for any other error.
+ */
+export function conflictingBookingRefs(error: unknown): string[] {
+  if (!(error instanceof PartnerApiError) || error.code !== 'bookings_exist') return [];
+  const refs = (error.rawDetails as { refs?: unknown } | null | undefined)?.refs;
+  return Array.isArray(refs) ? refs.filter((ref): ref is string => typeof ref === 'string') : [];
 }
 
 const backendEnabled = () => !PARTNER_PORTAL_CONFIG.useDummyData;
@@ -119,7 +207,9 @@ function draftErrorsFrom(details: unknown): DraftErrors | undefined {
  * Real mode: same-origin BFF call (app/api/partner/* → gateway → offers
  * service); the session rides in the httpOnly cookie. Errors keep the
  * service's `message` and `code`, plus per-step `details` for 422
- * `validation`; a 401 tells PartnerSessionProvider to sign out.
+ * `validation` and the raw `details` (e.g. booking refs for 409
+ * `bookings_exist`); a 401 tells PartnerSessionProvider to sign out. A
+ * FormData body goes as multipart (uploads); anything else as JSON.
  */
 async function bff<T>(
   method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE',
@@ -127,6 +217,7 @@ async function bff<T>(
   body?: unknown,
   options: { idempotencyKey?: string } = {},
 ): Promise<T> {
+  const multipart = typeof FormData !== 'undefined' && body instanceof FormData;
   let response: Response;
   try {
     response = await fetch(`/api/partner${path}`, {
@@ -135,10 +226,10 @@ async function bff<T>(
       cache: 'no-store',
       headers: {
         Accept: 'application/json',
-        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(body === undefined || multipart ? {} : { 'Content-Type': 'application/json' }),
         ...(options.idempotencyKey ? { 'Idempotency-Key': options.idempotencyKey } : {}),
       },
-      body: body === undefined ? undefined : JSON.stringify(body),
+      body: body === undefined ? undefined : multipart ? (body as FormData) : JSON.stringify(body),
     });
   } catch {
     throw new PartnerApiError('Network error. Check your connection and try again.', 0, 'network_error');
@@ -158,6 +249,7 @@ async function bff<T>(
       response.status,
       typeof payload?.code === 'string' ? payload.code : 'error',
       response.status === 422 && payload?.code === 'validation' ? draftErrorsFrom(payload.details) : undefined,
+      payload?.details,
     );
   }
   return (payload ?? {}) as T;
@@ -658,7 +750,8 @@ function campaignFields(draft: CampaignDraft) {
  *     → 201 PartnerCampaign { status: "in_review" } (the same key again → that campaign)
  *     | 422 { code: "validation", details: DraftErrors }
  *   PUT /api/partner/campaigns/:id { draft }   (resubmission)
- *     → 200 PartnerCampaign { status: "in_review" } | 409 unless "rejected" | 422
+ *     → 200 PartnerCampaign { status: "in_review" } | 409 unless "rejected" or
+ *     "draft" (withdrawn from review) | 422
  *   An admin approves it in the Admin portal (→ "scheduled"/"live"). From
  *   then on the offers service's distribution engine matches users against
  *   `targeting` (home location + age/gender) for GET /offers/tray, and mints
@@ -684,7 +777,9 @@ export async function submitPartnerCampaign(
     throw new PartnerApiError('Fix the highlighted steps and submit again.', 422, 'validation', errors);
   }
   const ownOutletIds = new Set(
-    state.outlets.filter((candidate) => candidate.partnerId === session.partner.id).map((candidate) => candidate.id),
+    state.outlets
+      .filter((candidate) => candidate.partnerId === session.partner.id && candidate.status !== 'removed')
+      .map((candidate) => candidate.id),
   );
   if (draft.outletIds.some((id) => !ownOutletIds.has(id))) {
     throw new PartnerApiError('One of the selected outlets no longer exists.', 422, 'validation');
@@ -698,10 +793,17 @@ export async function submitPartnerCampaign(
       (candidate) => candidate.id === options.resubmitOf && candidate.partnerId === session.partner.id,
     );
     if (!rejected) throw new PartnerApiError('Campaign not found.', 404, 'not_found');
-    if (rejected.status !== 'rejected') {
-      throw new PartnerApiError('Only campaigns that need changes can be resubmitted.', 409, 'invalid_state');
+    // Rejected ones, or drafts withdrawn from review.
+    if (rejected.status !== 'rejected' && rejected.status !== 'draft') {
+      throw new PartnerApiError('Only campaigns that need changes or were withdrawn can be resubmitted.', 409, 'invalid_state');
     }
-    Object.assign(rejected, fields, { status: 'in_review', updatedAt: now, submittedAt: now });
+    Object.assign(rejected, fields, {
+      status: 'in_review',
+      updatedAt: now,
+      submittedAt: now,
+      // A new submission: an admin decision on the previous one is refused (409 review_stale).
+      reviewRevision: (rejected.reviewRevision ?? 0) + 1,
+    });
     if (!fields.online) delete rejected.online;
     if (!fields.booking) delete rejected.booking;
     delete rejected.reviewNote;
@@ -724,6 +826,7 @@ export async function submitPartnerCampaign(
     createdAt: now,
     updatedAt: now,
     submittedAt: now,
+    reviewRevision: 1,
     stats: { ...zeroStats(), reach: estimateReach(fields.targeting) },
   };
   if (!campaign.online) delete campaign.online;
@@ -739,55 +842,134 @@ export async function submitPartnerCampaign(
   return campaign;
 }
 
-/**
- * Pause or resume a live campaign. Paused campaigns leave the tray at once;
- * vouchers already claimed stay valid until they expire.
- *
- * BACKEND: PATCH /api/partner/campaigns/:id { status: "paused" | "live" }
- *   → 409 channel_not_live when resuming a campaign whose online channel
- *   Lessgo has taken offline (or not approved yet) — only Lessgo can undo that.
- */
-export async function setCampaignPaused(
-  session: PartnerSession,
-  campaignId: string,
-  paused: boolean,
-): Promise<PartnerCampaign> {
-  if (backendEnabled()) {
-    return bff<PartnerCampaign>('PATCH', `/campaigns/${encodeURIComponent(campaignId)}`, {
-      status: paused ? 'paused' : 'live',
-    });
-  }
+/** DUMMY: the offers service's wording when a status change isn't possible. */
+const STATUS_CHANGE_VERB: Record<PartnerCampaignStatusChange, string> = {
+  paused: 'paused',
+  live: 'resumed',
+  ended: 'ended',
+  draft: 'withdrawn from review',
+};
 
-  await pause();
-  const state = store();
+/** DUMMY: one of the partner's campaigns, for a login that may change campaigns. */
+function writableCampaign(session: PartnerSession, state: DemoState, campaignId: string): PartnerCampaign {
+  if (!can(session.user.role, 'campaigns.write')) {
+    throw new PartnerApiError(PERMISSION_DENIED['campaigns.write'] ?? 'This login can’t do that.', 403, 'forbidden');
+  }
   const campaign = state.campaigns.find(
     (candidate) => candidate.id === campaignId && candidate.partnerId === session.partner.id,
   );
   if (!campaign) throw new PartnerApiError('Campaign not found.', 404, 'not_found');
-  if (campaign.status !== (paused ? 'live' : 'paused')) {
-    throw new PartnerApiError(`A ${campaign.status.replace('_', ' ')} campaign can’t be ${paused ? 'paused' : 'resumed'}.`, 409, 'invalid_state');
+  return campaign;
+}
+
+/**
+ * Pause or resume a running campaign, end it now, or withdraw it from review.
+ * Paused and ended campaigns leave the tray at once and nobody can claim new
+ * vouchers; vouchers already claimed stay valid until they expire. A
+ * withdrawn campaign is an editable draft again: edit and submit it like a
+ * rejected one (submitPartnerCampaign with `resubmitOf`). Scheduled
+ * campaigns can't be ended.
+ *
+ * BACKEND: PATCH /api/partner/campaigns/:id { status: "paused" | "live" | "ended" | "draft" }
+ *   → PartnerCampaign (ending early moves schedule.endAt to now)
+ *   | 409 invalid_state (not from its current status, rules.ts PARTNER_CAMPAIGN_TRANSITIONS)
+ *   | 409 channel_not_live when resuming a campaign whose online channel
+ *   Lessgo has taken offline (or not approved yet) — only Lessgo can undo that.
+ */
+export async function setCampaignStatus(
+  session: PartnerSession,
+  campaignId: string,
+  status: PartnerCampaignStatusChange,
+): Promise<PartnerCampaign> {
+  if (backendEnabled()) {
+    return bff<PartnerCampaign>('PATCH', `/campaigns/${encodeURIComponent(campaignId)}`, { status });
   }
-  if (!paused && !channelIsLive(partnerById(session.partner.id, state), campaign.channel)) {
+
+  await pause();
+  const state = store();
+  const campaign = writableCampaign(session, state, campaignId);
+  if (!canChangeCampaignStatus(campaign.status, status)) {
+    throw new PartnerApiError(
+      `A ${campaign.status.replace('_', ' ')} campaign can’t be ${STATUS_CHANGE_VERB[status]}.`,
+      409,
+      'invalid_state',
+    );
+  }
+  if (status === 'live' && !channelIsLive(partnerById(session.partner.id, state), campaign.channel)) {
     throw new PartnerApiError(
       'Lessgo has taken this channel offline. It can be resumed once the connection is live again (Integrations).',
       409,
       'channel_not_live',
     );
   }
-  campaign.status = paused ? 'paused' : 'live';
+  const now = new Date().toISOString();
+  // Ended early: the dates show when it really stopped.
+  if (status === 'ended' && campaign.schedule.endAt > now) campaign.schedule = { ...campaign.schedule, endAt: now };
+  campaign.status = status;
+  campaign.updatedAt = now;
+  if (status === 'ended' || status === 'draft') {
+    recordAudit(state, {
+      partnerId: session.partner.id,
+      actor: session.user.userId,
+      action: status === 'ended' ? 'campaign.ended' : 'campaign.withdrawn',
+      detail:
+        status === 'ended'
+          ? `Ended “${campaign.headline}” early; coupons already claimed stay valid until they expire.`
+          : `Withdrew “${campaign.headline}” from review.`,
+    });
+  }
+  persist(state);
+  return campaign;
+}
+
+/**
+ * Move a live or paused campaign's end — at least an hour from now, at most
+ * 180 days after the start (rules.ts campaignEndDateProblem). To stop it
+ * sooner, end it now (setCampaignStatus "ended").
+ *
+ * BACKEND: PATCH /api/partner/campaigns/:id/schedule { endAt } (ISO)
+ *   → PartnerCampaign | 422 validation (the campaignEndDateProblem message)
+ *   | 409 invalid_state (not live or paused).
+ */
+export async function changeCampaignEndDate(session: PartnerSession, campaignId: string, endAt: string): Promise<PartnerCampaign> {
+  if (backendEnabled()) {
+    return bff<PartnerCampaign>('PATCH', `/campaigns/${encodeURIComponent(campaignId)}/schedule`, { endAt });
+  }
+
+  await pause();
+  const state = store();
+  const campaign = writableCampaign(session, state, campaignId);
+  if (!canChangeCampaignEnd(campaign.status)) {
+    throw new PartnerApiError('Only a live or paused campaign’s end date can be changed.', 409, 'invalid_state');
+  }
+  const nextEndMs = Date.parse(endAt);
+  const problem = campaignEndDateProblem(
+    { startMs: Date.parse(campaign.schedule.startAt), endMs: Date.parse(campaign.schedule.endAt) },
+    nextEndMs,
+    Date.now(),
+  );
+  if (problem) throw new PartnerApiError(problem, 422, 'validation');
+  const previous = campaign.schedule.endAt;
+  campaign.schedule = { ...campaign.schedule, endAt: new Date(nextEndMs).toISOString() };
   campaign.updatedAt = new Date().toISOString();
+  recordAudit(state, {
+    partnerId: session.partner.id,
+    actor: session.user.userId,
+    action: 'campaign.end_changed',
+    detail: `Moved the end of “${campaign.headline}” from ${previous} to ${campaign.schedule.endAt}.`,
+  });
   persist(state);
   return campaign;
 }
 
 // ── Outlets ─────────────────────────────────────────────────────────────────
 
-/** BACKEND: GET /api/partner/outlets → { outlets: PartnerOutlet[] } */
+/** BACKEND: GET /api/partner/outlets → { outlets: PartnerOutlet[] } (removed ones never come back). */
 export async function listPartnerOutlets(session: PartnerSession): Promise<PartnerOutlet[]> {
   if (backendEnabled()) return (await bff<{ outlets: PartnerOutlet[] }>('GET', '/outlets')).outlets;
 
   await pause(250);
-  return store().outlets.filter((candidate) => candidate.partnerId === session.partner.id);
+  return store().outlets.filter((candidate) => candidate.partnerId === session.partner.id && candidate.status !== 'removed');
 }
 
 export interface OutletInput {
@@ -861,21 +1043,247 @@ export async function createPartnerOutlet(session: PartnerSession, input: Outlet
   return created;
 }
 
-/** BACKEND: PATCH /api/partner/outlets/:id { status } */
+/** DUMMY: one of the partner's outlets (not removed), for a login that may change outlets. */
+function writableOutlet(session: PartnerSession, state: DemoState, outletId: string) {
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'outlets.write', 'outlets');
+  const outlet = state.outlets.find(
+    (candidate) => candidate.id === outletId && candidate.partnerId === account.id && candidate.status !== 'removed',
+  );
+  if (!outlet) throw new PartnerApiError('Outlet not found.', 404, 'not_found');
+  return { account, outlet };
+}
+
+/**
+ * Edit an outlet: every field, with the same checks as adding one. Moving it
+ * — another district, or the map pin more than ~10 m away — waits until its
+ * upcoming venue bookings are over or cancelled; a new name carries over to
+ * them.
+ *
+ * BACKEND: PUT /api/partner/outlets/:id { OutletInput } → PartnerOutlet
+ *   | 422 validation | 404 | 409 bookings_exist, details { refs } (show the message).
+ */
+export async function updatePartnerOutlet(session: PartnerSession, outletId: string, input: OutletInput): Promise<PartnerOutlet> {
+  if (backendEnabled()) return bff<PartnerOutlet>('PUT', `/outlets/${encodeURIComponent(outletId)}`, input);
+
+  await pause(450);
+  const problem = outletProblem(input);
+  if (problem) throw new PartnerApiError(problem, 422, 'validation');
+  const state = store();
+  const { account, outlet } = writableOutlet(session, state, outletId);
+  const [lat, lng] = outlet.coordinates;
+  const moved =
+    outlet.districtId !== input.districtId ||
+    Math.abs(lat - input.coordinates[0]) > 1e-4 ||
+    Math.abs(lng - input.coordinates[1]) > 1e-4;
+  const upcoming = upcomingDemoBookings(venueRecord(state, account).bookings, outletId, Date.now());
+  if (moved && upcoming.length > 0) {
+    const refs = upcoming.slice(0, 20).map((booking) => booking.ref);
+    throw new PartnerApiError(
+      `Guests have upcoming bookings here (${refs.join(', ')}). You can move the outlet once they’re over, or after cancelling them.`,
+      409,
+      'bookings_exist',
+      undefined,
+      { refs },
+    );
+  }
+  const name = input.name.trim();
+  const previousName = outlet.name;
+  // Upcoming bookings show the outlet's current name.
+  if (name !== previousName) for (const booking of upcoming) booking.outletName = name;
+  Object.assign(outlet, {
+    name,
+    address: input.address.trim(),
+    pincode: normalisePincode(input.pincode),
+    stateCode: input.stateCode,
+    districtId: input.districtId,
+    coordinates: [input.coordinates[0], input.coordinates[1]],
+  });
+  recordAudit(state, {
+    partnerId: account.id,
+    actor: session.user.userId,
+    action: 'outlet.updated',
+    detail: name === previousName ? `Edited outlet “${name}”.` : `Edited outlet “${previousName}” (now “${name}”).`,
+  });
+  persist(state);
+  return { ...outlet, coordinates: [outlet.coordinates[0], outlet.coordinates[1]] };
+}
+
+/** BACKEND: PATCH /api/partner/outlets/:id { status: "active" | "paused" } → PartnerOutlet */
 export async function setOutletStatus(
   session: PartnerSession,
   outletId: string,
-  status: PartnerOutlet['status'],
+  status: Exclude<PartnerOutlet['status'], 'removed'>,
 ): Promise<PartnerOutlet> {
   if (backendEnabled()) return bff<PartnerOutlet>('PATCH', `/outlets/${encodeURIComponent(outletId)}`, { status });
 
   await pause(250);
   const state = store();
-  const found = state.outlets.find((candidate) => candidate.id === outletId && candidate.partnerId === session.partner.id);
+  const found = state.outlets.find(
+    (candidate) => candidate.id === outletId && candidate.partnerId === session.partner.id && candidate.status !== 'removed',
+  );
   if (!found) throw new PartnerApiError('Outlet not found.', 404, 'not_found');
   found.status = status;
   persist(state);
   return found;
+}
+
+/** Campaigns still running (or about to): an outlet they list matters. */
+const RUNNING_CAMPAIGN_STATUSES: readonly PartnerCampaign['status'][] = ['in_review', 'scheduled', 'live', 'paused'];
+/** Not over yet: a removed outlet is taken off these when they list other outlets too. */
+const OPEN_CAMPAIGN_STATUSES: readonly PartnerCampaign['status'][] = [...RUNNING_CAMPAIGN_STATUSES, 'draft', 'rejected'];
+const OUTLET_REMOVAL_REASON = 'The venue closed this outlet.';
+
+/** DUMMY: the offers service's reasons an outlet can't be removed yet. */
+function demoOutletBlockers(state: DemoState, outlet: PartnerOutlet): OutletRemovalBlocker[] {
+  const staff = state.users.filter(
+    (member) =>
+      member.partnerId === outlet.partnerId &&
+      member.role === 'cashier' &&
+      member.outletId === outlet.id &&
+      state.credentials[member.userId]?.status === 'active',
+  );
+  // Running campaigns listing it and no other outlet that's still open.
+  const open = new Set(
+    state.outlets
+      .filter((candidate) => candidate.partnerId === outlet.partnerId && candidate.status !== 'removed')
+      .map((candidate) => candidate.id),
+  );
+  const onlyHere = state.campaigns.filter(
+    (campaign) =>
+      campaign.partnerId === outlet.partnerId &&
+      RUNNING_CAMPAIGN_STATUSES.includes(campaign.status) &&
+      campaign.outletIds.includes(outlet.id) &&
+      !campaign.outletIds.some((id) => id !== outlet.id && open.has(id)),
+  );
+  const blockers: OutletRemovalBlocker[] = [];
+  if (staff.length > 0) {
+    blockers.push({
+      code: 'staff_assigned',
+      message: `Counter staff work at “${outlet.name}” (${staff.map((member) => member.userId).join(', ')}). Move them to another outlet or turn their logins off under Team first.`,
+      userIds: staff.map((member) => member.userId),
+    });
+  }
+  if (onlyHere.length > 0) {
+    const first = onlyHere[0];
+    const action =
+      first.status === 'in_review'
+        ? 'withdraw it from review'
+        : first.status === 'scheduled'
+          ? 'wait until it starts and end it, or ask Lessgo to cancel it'
+          : 'end it';
+    blockers.push({
+      code: 'only_campaign_outlet',
+      message: `“${first.headline}” runs only at this outlet — ${action} first${onlyHere.length > 1 ? ` (and ${onlyHere.length - 1} more)` : ''}.`,
+      campaignIds: onlyHere.map((campaign) => campaign.id),
+    });
+  }
+  return blockers;
+}
+
+/** DUMMY: running campaigns that list the outlet and others too (removing it takes it off them). */
+function campaignsSharing(state: DemoState, outlet: PartnerOutlet, statuses: readonly PartnerCampaign['status'][]): PartnerCampaign[] {
+  return state.campaigns.filter(
+    (campaign) =>
+      campaign.partnerId === outlet.partnerId &&
+      statuses.includes(campaign.status) &&
+      campaign.outletIds.length > 1 &&
+      campaign.outletIds.includes(outlet.id),
+  );
+}
+
+/** UPI advances already paid on these bookings: refunded by the partner by hand. */
+const upiAdvancesPaid = (bookings: readonly DemoVenueBooking[]) =>
+  bookings.filter(
+    (booking) => booking.payment.mode === 'upi_prepay' && (booking.payment.status === 'submitted' || booking.payment.status === 'verified'),
+  ).length;
+
+/**
+ * What removing the outlet would do — or, in `blockers`, why it can't be
+ * removed yet: counter staff still work there (move them or turn their logins
+ * off under Team), or a running campaign has no other open outlet (end it, or
+ * withdraw it from review).
+ *
+ * BACKEND: GET /api/partner/outlets/:id/removal → OutletRemovalCheck (owners: outlets.write)
+ */
+export async function getOutletRemovalCheck(session: PartnerSession, outletId: string): Promise<OutletRemovalCheck> {
+  if (backendEnabled()) return bff<OutletRemovalCheck>('GET', `/outlets/${encodeURIComponent(outletId)}/removal`);
+
+  await pause(300);
+  const state = store();
+  const { account, outlet } = writableOutlet(session, state, outletId);
+  const upcoming = upcomingDemoBookings(venueRecord(state, account).bookings, outletId, Date.now());
+  return {
+    blockers: demoOutletBlockers(state, outlet),
+    upcomingBookings: upcoming.length,
+    upiAdvancesToRefund: upiAdvancesPaid(upcoming),
+    campaigns: campaignsSharing(state, outlet, RUNNING_CAMPAIGN_STATUSES).map((campaign) => ({
+      id: campaign.id,
+      headline: campaign.headline,
+    })),
+  };
+}
+
+/**
+ * Remove an outlet. It's archived — bookings, redemptions and reports keep
+ * it, but groups can't pick or book it and it leaves the portal — its
+ * upcoming bookings are declined or cancelled (guests are told; online
+ * advances are refunded automatically, UPI advances become "refund due" for
+ * the partner to refund by hand), campaigns that list other outlets too drop
+ * it, and its booking setup is switched off. Safe to repeat: on an outlet
+ * already removed it finishes whatever a removal cut short and returns the
+ * same kind of result.
+ *
+ * BACKEND: DELETE /api/partner/outlets/:id → OutletRemovalResult
+ *   | 409 outlet_in_use, details { blockers } (see getOutletRemovalCheck) | 404.
+ */
+export async function removePartnerOutlet(session: PartnerSession, outletId: string): Promise<OutletRemovalResult> {
+  if (backendEnabled()) return bff<OutletRemovalResult>('DELETE', `/outlets/${encodeURIComponent(outletId)}`);
+
+  await pause(500);
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'outlets.write', 'outlets');
+  // Removed ones too: repeating a removal finishes it.
+  const outlet = state.outlets.find((candidate) => candidate.id === outletId && candidate.partnerId === account.id);
+  if (!outlet) throw new PartnerApiError('Outlet not found.', 404, 'not_found');
+  const resumed = outlet.status === 'removed';
+  const now = new Date().toISOString();
+  if (!resumed) {
+    const blockers = demoOutletBlockers(state, outlet);
+    if (blockers.length > 0) throw new PartnerApiError(blockers[0].message, 409, 'outlet_in_use', undefined, { blockers });
+    outlet.status = 'removed';
+    outlet.removedAt = now;
+  }
+  const record = venueRecord(state, account);
+  const upcoming = upcomingDemoBookings(record.bookings, outletId, Date.parse(now));
+  for (const booking of upcoming) {
+    partnerCloseDemoBooking(booking, booking.status === 'pending' ? 'declined' : 'cancelled', OUTLET_REMOVAL_REASON, now);
+  }
+  const upiAdvancesToRefund = upcoming.filter(
+    (booking) => booking.payment.mode === 'upi_prepay' && booking.payment.status === 'refund_due',
+  ).length;
+  for (const campaign of campaignsSharing(state, outlet, OPEN_CAMPAIGN_STATUSES)) {
+    campaign.outletIds = campaign.outletIds.filter((id) => id !== outletId);
+    campaign.updatedAt = now;
+  }
+  const setup = record.setups[outletId];
+  if (setup) {
+    setup.enabled = false;
+    setup.updatedAt = now;
+  }
+  if (!resumed || upcoming.length > 0) {
+    recordAudit(state, {
+      partnerId: account.id,
+      actor: session.user.userId,
+      action: 'outlet.removed',
+      detail: `${resumed ? 'Finished removing' : 'Removed'} outlet “${outlet.name}”${
+        upcoming.length > 0 ? `; cancelled ${upcoming.length} upcoming booking${upcoming.length === 1 ? '' : 's'}` : ''
+      }.`,
+    });
+  }
+  persist(state);
+  return { outlet: { ...outlet }, cancelledBookings: upcoming.length, upiAdvancesToRefund, needsAttention: [] };
 }
 
 // ── Redemption ──────────────────────────────────────────────────────────────
@@ -982,7 +1390,8 @@ export async function redeemVoucher(
   const requestedOutletId = session.user.role === 'cashier' ? session.user.outletId : request.outletId;
   const outlet = requestedOutletId
     ? state.outlets.find(
-        (candidate) => candidate.id === requestedOutletId && candidate.partnerId === session.partner.id,
+        (candidate) =>
+          candidate.id === requestedOutletId && candidate.partnerId === session.partner.id && candidate.status !== 'removed',
       )
     : undefined;
   if (campaign.outletIds.length > 0 && (!outlet || !campaign.outletIds.includes(outlet.id))) {
@@ -1069,12 +1478,14 @@ export function demoVouchersFor(session: PartnerSession): (DemoVoucher & { qrPay
 
 // ── Team & integrations ─────────────────────────────────────────────────────
 
+const ROLE_ORDER: Record<PartnerUser['role'], number> = { owner: 0, manager: 1, cashier: 2 };
+
 /**
- * Everyone who can sign in for this partner, with their email and mobile.
+ * Everyone who can sign in for this partner, with their email and mobile:
+ * owners, managers, counter staff, then by user ID.
  *
  * BACKEND: GET /api/partner/team → { members: PartnerLogin[] } for owners
- *   and managers; 403 forbidden for cashiers (new logins are issued by
- *   Lessgo admins — Admin → Partners).
+ *   and managers; 403 forbidden for cashiers.
  */
 export async function listPartnerTeam(session: PartnerSession): Promise<PartnerLogin[]> {
   if (backendEnabled()) return (await bff<{ members: PartnerLogin[] }>('GET', '/team')).members;
@@ -1086,7 +1497,186 @@ export async function listPartnerTeam(session: PartnerSession): Promise<PartnerL
   const state = store();
   return state.users
     .filter((member) => member.partnerId === session.partner.id)
-    .map((member) => toPartnerLogin(member, state.credentials[member.userId]));
+    .map((member) => toPartnerLogin(member, state.credentials[member.userId]))
+    .sort((a, b) => ROLE_ORDER[a.role] - ROLE_ORDER[b.role] || a.userId.localeCompare(b.userId));
+}
+
+/** DUMMY: the owner-only team guard. */
+function teamWriter(session: PartnerSession, state: DemoState): PartnerAccount {
+  if (!can(session.user.role, 'team.write')) {
+    throw new PartnerApiError(PERMISSION_DENIED['team.write'] ?? 'This login can’t do that.', 403, 'forbidden');
+  }
+  return partnerById(session.partner.id, state);
+}
+
+/** DUMMY: a manager / counter-staff login of this partner other than the caller's. */
+function staffLogin(session: PartnerSession, state: DemoState, userId: string): PartnerUser {
+  if (userId === session.user.userId) {
+    throw new PartnerApiError('You can’t change your own login here — use Change password.', 409, 'invalid_state');
+  }
+  const user = state.users.find((candidate) => candidate.userId === userId && candidate.partnerId === session.partner.id);
+  if (!user || !state.credentials[userId]) throw new PartnerApiError('Login not found.', 404, 'not_found');
+  if (user.role === 'owner') throw new PartnerApiError('Owner logins are managed by Lessgo — contact support.', 403, 'forbidden');
+  return user;
+}
+
+/**
+ * Add a manager or counter staff (for one open outlet). The temporary
+ * password comes back once — show it, it can't be fetched again — and is
+ * emailed to them; they choose their own password at first sign-in.
+ *
+ * DUMMY: the email is marked queued; nothing leaves the browser.
+ * BACKEND: POST /api/partner/team { name, email, phone?, role, outletId? }
+ *   → 201 { login: PartnerLogin, credential: IssuedCredential } (owners: team.write)
+ *   | 422 validation (name, email, mobile, outlet) — the admin console's rules.
+ */
+export async function addTeamLogin(
+  session: PartnerSession,
+  input: TeamLoginInput,
+): Promise<{ login: PartnerLogin; credential: IssuedCredential }> {
+  if (backendEnabled()) return bff<{ login: PartnerLogin; credential: IssuedCredential }>('POST', '/team', input);
+
+  await pause(450);
+  // Hash first: from the store read on, everything stays synchronous.
+  const minted = await mintTemporaryPassword();
+  const state = store();
+  const account = teamWriter(session, state);
+  if (input.role !== 'manager' && input.role !== 'cashier') throw new PartnerApiError('Pick a role.', 422, 'validation');
+  if (input.role === 'cashier' && !account.channels.includes('in_store')) {
+    throw new PartnerApiError('Counter-staff logins are only for partners whose groups redeem in store.', 422, 'validation');
+  }
+  if (input.name.trim().length < 2) throw new PartnerApiError('Add the person’s name.', 422, 'validation');
+  if (!isValidEmail(input.email)) throw new PartnerApiError('Enter a valid email address.', 422, 'validation');
+  // The mobile is stored on the login, so a typo is rejected.
+  if (input.phone?.trim() && !isValidIndianMobile(input.phone)) {
+    throw new PartnerApiError('Enter a 10-digit Indian mobile number.', 422, 'validation');
+  }
+  const outlet =
+    input.role === 'cashier'
+      ? state.outlets.find(
+          (candidate) => candidate.id === input.outletId && candidate.partnerId === account.id && candidate.status === 'active',
+        )
+      : undefined;
+  if (input.role === 'cashier' && !outlet) throw new PartnerApiError('Pick the outlet this cashier works at.', 422, 'validation');
+  const phone = mobileOrUndefined(input.phone);
+  const user: PartnerUser = {
+    userId: uniqueUserId(baseUserId(account.handle, input.role, outlet?.name), new Set(state.users.map((member) => member.userId))),
+    partnerId: account.id,
+    name: input.name.trim(),
+    email: input.email.trim().toLowerCase(),
+    ...(phone ? { phone } : {}),
+    role: input.role,
+    ...(outlet ? { outletId: outlet.id } : {}),
+  };
+  state.users.push(user);
+  const credential = applyTemporaryCredential(state, user, minted, { email: true });
+  recordAudit(state, {
+    partnerId: account.id,
+    actor: session.user.userId,
+    action: 'login.issued',
+    detail: `Issued ${user.userId} (${user.role}${outlet ? `, ${outlet.name}` : ''}); ${describeDispatch(credential)}.`,
+  });
+  persist(state);
+  return { login: toPartnerLogin(user, state.credentials[user.userId]), credential };
+}
+
+/**
+ * Turn a manager's or counter staff's login off (signs them out at once) or
+ * back on, and move counter staff to another open outlet. Owner logins and
+ * your own login can't be changed here; counter staff whose outlet was
+ * removed are moved before they can be turned back on.
+ *
+ * DUMMY: checks everything before changing anything.
+ * BACKEND: PATCH /api/partner/team/:userId { status?, outletId? } → PartnerLogin
+ *   | 403 (owner logins) | 409 invalid_state (your own login; a removed outlet)
+ *   | 422 validation (not counter staff; not an open outlet).
+ */
+export async function updateTeamLogin(session: PartnerSession, userId: string, patch: TeamLoginPatch): Promise<PartnerLogin> {
+  if (backendEnabled()) return bff<PartnerLogin>('PATCH', `/team/${encodeURIComponent(userId)}`, patch);
+
+  await pause(300);
+  const state = store();
+  const account = teamWriter(session, state);
+  const user = staffLogin(session, state, userId);
+  if (!patch.status && !patch.outletId) throw new PartnerApiError('Send status and/or outletId.', 400, 'invalid_input');
+  const credential = state.credentials[userId];
+  const moveTo =
+    patch.outletId !== undefined && patch.outletId !== user.outletId
+      ? state.outlets.find(
+          (candidate) => candidate.id === patch.outletId && candidate.partnerId === account.id && candidate.status === 'active',
+        )
+      : undefined;
+  if (patch.outletId !== undefined && patch.outletId !== user.outletId) {
+    if (user.role !== 'cashier') throw new PartnerApiError('Only counter staff work at one outlet.', 422, 'validation');
+    if (!moveTo) throw new PartnerApiError('Pick an open outlet.', 422, 'validation');
+  }
+  const turningOn = patch.status === 'active' && credential.status !== 'active';
+  if (turningOn && user.role === 'cashier') {
+    if (!account.channels.includes('in_store')) {
+      throw new PartnerApiError('Counter-staff logins only work for partners that redeem in store.', 409, 'invalid_state');
+    }
+    const outletId = moveTo?.id ?? user.outletId;
+    const outlet = state.outlets.find((candidate) => candidate.id === outletId && candidate.partnerId === account.id);
+    if (outletId && (!outlet || outlet.status === 'removed')) {
+      throw new PartnerApiError(
+        'This counter-staff login’s outlet was removed. Move it to another outlet first.',
+        409,
+        'invalid_state',
+      );
+    }
+  }
+  if (moveTo) {
+    user.outletId = moveTo.id;
+    recordAudit(state, {
+      partnerId: account.id,
+      actor: session.user.userId,
+      action: 'login.outlet_changed',
+      detail: `Moved ${userId} to “${moveTo.name}”.`,
+    });
+  }
+  if (patch.status !== undefined && patch.status !== credential.status) {
+    credential.status = patch.status;
+    if (patch.status === 'disabled') credential.sessionsRevokedAt = new Date().toISOString();
+    recordAudit(state, {
+      partnerId: account.id,
+      actor: session.user.userId,
+      action: patch.status === 'disabled' ? 'login.disabled' : 'login.enabled',
+      detail: `${patch.status === 'disabled' ? 'Turned off' : 'Turned on'} ${userId}.`,
+    });
+  }
+  persist(state);
+  return toPartnerLogin(user, credential);
+}
+
+/**
+ * Replace a manager's or counter staff's password with a new temporary one —
+ * shown once and emailed — and sign them out everywhere.
+ *
+ * BACKEND: POST /api/partner/team/:userId/reset-password → { credential: IssuedCredential }
+ *   | 403 (owner logins) | 409 invalid_state (your own login; turned off — turn it on first).
+ */
+export async function resetTeamPassword(session: PartnerSession, userId: string): Promise<IssuedCredential> {
+  if (backendEnabled()) {
+    return (await bff<{ credential: IssuedCredential }>('POST', `/team/${encodeURIComponent(userId)}/reset-password`)).credential;
+  }
+
+  await pause(450);
+  const minted = await mintTemporaryPassword();
+  const state = store();
+  const account = teamWriter(session, state);
+  const user = staffLogin(session, state, userId);
+  if (state.credentials[userId].status === 'disabled') {
+    throw new PartnerApiError('Turn the login back on first.', 409, 'invalid_state');
+  }
+  const credential = applyTemporaryCredential(state, user, minted, { email: true });
+  recordAudit(state, {
+    partnerId: account.id,
+    actor: session.user.userId,
+    action: 'login.reset',
+    detail: `Reset ${userId}; ${describeDispatch(credential)}.`,
+  });
+  persist(state);
+  return credential;
 }
 
 /**
@@ -1421,4 +2011,1182 @@ export async function rotateDeveloperCredential(
   });
   persist(state);
   return result.revealed;
+}
+
+// ── Partner page, venue bookings & queries ──────────────────────────────────
+// Every partner has a public Partner page (venue_page) and answers questions
+// groups send from the app (queries); in-store partners can also take
+// Lessgo-hosted bookings at their outlets (bookings). The offers service
+// guards each route with the permission and feature named in its contract.
+
+/** DUMMY: the offers service's 403 / 404 messages (partner-access.decorators.ts). */
+const PERMISSION_DENIED: Partial<Record<PartnerPermission, string>> = {
+  'campaigns.write': 'Only owners and managers can change campaigns.',
+  'outlets.write': 'Only the account owner can add or change outlets.',
+  'team.write': 'Only the account owner can manage the team’s logins.',
+  venue: 'Only owners and managers can see the Partner page.',
+  'venue.write': 'Only owners and managers can edit the Partner page.',
+  bookings: 'This login can’t see bookings.',
+  'bookings.setup': 'Only owners and managers can change the booking setup.',
+  payouts: 'Only the account owner can see or change payment details.',
+  queries: 'Only owners and managers can answer queries.',
+};
+
+const FEATURE_MISSING: Partial<Record<PartnerFeature, string>> = {
+  outlets: 'Outlets are only for partners whose groups redeem in store.',
+  venue_page: 'Partner pages aren’t available for this account.',
+  bookings: 'Venue bookings are only for partners with outlets (in store).',
+  queries: 'Queries aren’t available for this account.',
+};
+
+/** DUMMY: the guards on every venue route. */
+function demoGuard(session: PartnerSession, account: PartnerAccount, permission: PartnerPermission, feature: PartnerFeature): void {
+  if (!hasFeature(account.channels, feature)) {
+    throw new PartnerApiError(FEATURE_MISSING[feature] ?? 'Not found.', 404, 'not_found');
+  }
+  if (!can(session.user.role, permission)) {
+    throw new PartnerApiError(PERMISSION_DENIED[permission] ?? 'This login can’t do that.', 403, 'forbidden');
+  }
+}
+
+/**
+ * DUMMY: the partner's page, setups, bookings and queries — seeded on first
+ * use; bookings are re-made each IST day (dummyVenues.ts), and pending ones
+ * close once their slot is over. The page's logo is always the account's
+ * brand logo.
+ */
+function venueRecord(state: DemoState, account: PartnerAccount, now = Date.now()): DemoVenueRecord {
+  const { record, changed } = demoVenueRecordFor(state, account, now);
+  if (changed) persist(state);
+  return record;
+}
+
+/** DUMMY: the offers service's answer when a change would strand bookings. */
+function bookingsExistError(moved: readonly DemoVenueBooking[]): PartnerApiError {
+  const many = moved.length > 1;
+  return new PartnerApiError(
+    `This change would move ${moved.length} upcoming booking${many ? 's' : ''} off your slots. Undo it, or cancel ${many ? 'those bookings' : 'that booking'} first.`,
+    409,
+    'bookings_exist',
+    undefined,
+    { refs: moved.map((booking) => booking.ref) },
+  );
+}
+
+/** The partner's outlets in the portal (removed ones are archived). */
+function ownOutlets(state: DemoState, partnerId: string): PartnerOutlet[] {
+  return state.outlets.filter((outlet) => outlet.partnerId === partnerId && outlet.status !== 'removed');
+}
+
+function venueProfileView(state: DemoState, account: PartnerAccount, record: DemoVenueRecord): VenueProfileView {
+  const outlets = ownOutlets(state, account.id);
+  return structuredClone({
+    profile: record.profile,
+    regions: demoRegions(outlets, record.profile.extraDistrictIds),
+    completeness: demoCompleteness(record.profile, account, outlets.filter((outlet) => outlet.status === 'active').length),
+    ...(record.hidden ? { hiddenByLessgo: { at: record.hidden.at, reason: record.hidden.reason } } : {}),
+  });
+}
+
+/**
+ * The partner's public page as the portal edits it, the districts its outlets
+ * cover ("Regions") and what's still needed before it can be published.
+ *
+ * BACKEND: GET /api/partner/venue-profile → VenueProfileView
+ *   (permission venue, feature venue_page).
+ */
+export async function getVenueProfile(session: PartnerSession): Promise<VenueProfileView> {
+  if (backendEnabled()) return bff<VenueProfileView>('GET', '/venue-profile');
+
+  await pause(250);
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'venue', 'venue_page');
+  return venueProfileView(state, account, venueRecord(state, account));
+}
+
+/**
+ * Save the Partner page (everything except publication). Images and
+ * brochures are uploaded first (uploadPartnerMedia); `logoUrl` is the brand
+ * logo shown everywhere. A published page changes in the app at once.
+ *
+ * BACKEND: PUT /api/partner/venue-profile { VenueProfileInput }
+ *   → VenueProfileView | 422 validation (a readable message)
+ *   | 409 bookings_exist, details { refs } — new working hours would move
+ *     active upcoming bookings off an outlet's slots (conflictingBookingRefs).
+ */
+export async function saveVenueProfile(session: PartnerSession, input: VenueProfileInput): Promise<VenueProfileView> {
+  if (backendEnabled()) return bff<VenueProfileView>('PUT', '/venue-profile', input);
+
+  await pause(450);
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'venue.write', 'venue_page');
+  const problems = venueProfileProblems(input);
+  if (problems.length > 0) throw new PartnerApiError(problems[0], 422, 'validation');
+
+  const record = venueRecord(state, account);
+  const now = new Date().toISOString();
+  const previous = new Map(record.profile.brochures.map((brochure) => [brochure.id, brochure]));
+  const profile: VenueProfile = {
+    partnerId: account.id,
+    published: record.profile.published,
+    ...(record.profile.publishedAt ? { publishedAt: record.profile.publishedAt } : {}),
+    ...(input.venueType ? { venueType: input.venueType } : {}),
+    tagline: input.tagline.trim(),
+    about: input.about.trim(),
+    ...(input.coverUrl ? { coverUrl: input.coverUrl } : {}),
+    ...(input.logoUrl ? { logoUrl: input.logoUrl } : {}),
+    galleryUrls: [...input.galleryUrls],
+    brochures: input.brochures.map((brochure) => {
+      const kept = brochure.id ? previous.get(brochure.id) : undefined;
+      return {
+        id: kept?.id ?? randomId('bro'),
+        title: brochure.title.trim(),
+        url: brochure.url,
+        kind: brochure.kind,
+        uploadedAt: kept && kept.url === brochure.url ? kept.uploadedAt : now,
+      };
+    }),
+    workingHours: structuredClone(input.workingHours),
+    hoursNote: input.hoursNote.trim(),
+    contacts: { ...input.contacts },
+    amenities: [...new Set(input.amenities)],
+    ...(input.priceLevel ? { priceLevel: input.priceLevel } : {}),
+    ...(input.costForTwoMinor ? { costForTwoMinor: input.costForTwoMinor } : {}),
+    extraDistrictIds: [...input.extraDistrictIds],
+    updatedAt: now,
+    updatedBy: session.user.userId,
+  };
+  const moved = Object.values(record.setups).flatMap((setup) =>
+    bookingsMovedOffGrid(
+      record.bookings,
+      setup.outletId,
+      { setup, hours: record.profile.workingHours },
+      { setup, hours: profile.workingHours },
+      Date.parse(now),
+    ),
+  );
+  if (moved.length > 0) throw bookingsExistError(moved);
+  if (profile.published) {
+    const active = ownOutlets(state, account.id).filter((outlet) => outlet.status === 'active').length;
+    const { missing } = demoCompleteness(profile, account, active);
+    if (missing.length > 0) {
+      throw new PartnerApiError(
+        `A published page needs ${joinList(missing.map((requirement) => PUBLISH_REQUIREMENT_NOUNS[requirement]))}. Unpublish the page first to remove ${missing.length > 1 ? 'them' : 'it'}.`,
+        422,
+        'validation',
+      );
+    }
+  }
+  record.profile = profile;
+  if (input.logoUrl) account.logoUrl = input.logoUrl;
+  else delete account.logoUrl;
+  persist(state);
+  return venueProfileView(state, account, record);
+}
+
+/**
+ * Publish or unpublish the Partner page. Publishing needs everything in
+ * `completeness.missing` done; an unpublished page (and its bookings) is
+ * hidden in the app.
+ *
+ * BACKEND: POST /api/partner/venue-profile/publish { published }
+ *   → VenueProfileView | 422 validation, details { missing: VenuePublishRequirement[] }.
+ */
+export async function setVenuePublished(session: PartnerSession, published: boolean): Promise<VenueProfileView> {
+  if (backendEnabled()) return bff<VenueProfileView>('POST', '/venue-profile/publish', { published });
+
+  await pause(350);
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'venue.write', 'venue_page');
+  const record = venueRecord(state, account);
+  const view = venueProfileView(state, account, record);
+  if (published && !view.completeness.ready) {
+    const missing = view.completeness.missing.map((requirement) => PUBLISH_REQUIREMENT_NOUNS[requirement]);
+    throw new PartnerApiError(`Before publishing, add ${joinList(missing)}.`, 422, 'validation');
+  }
+  if (published && !record.profile.published) record.profile.publishedAt = new Date().toISOString();
+  if (!published) delete record.profile.publishedAt;
+  record.profile.published = published;
+  persist(state);
+  return venueProfileView(state, account, record);
+}
+
+function setupOutletView(record: DemoVenueRecord, outlet: PartnerOutlet): PartnerBookingSetupOutlet {
+  const setup = record.setups[outlet.id] ?? null;
+  const today = istDay();
+  return structuredClone({
+    outlet,
+    setup: setup
+      ? {
+          ...setup,
+          dateOverrides: setup.dateOverrides
+            .filter((override) => override.date >= today)
+            .sort((a, b) => a.date.localeCompare(b.date)),
+        }
+      : null,
+    problems: demoSetupProblems(outlet, setup, record.profile, record.payout, !!record.hidden, record.onlinePayments?.status === 'active'),
+  });
+}
+
+/** DUMMY: the guarded record and one of the partner's outlets. */
+function setupContext(session: PartnerSession, outletId: string) {
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'bookings.setup', 'bookings');
+  const outlet = ownOutlets(state, account.id).find((candidate) => candidate.id === outletId);
+  if (!outlet) throw new PartnerApiError('Outlet not found.', 404, 'not_found');
+  return { state, account, outlet, record: venueRecord(state, account) };
+}
+
+function requireSetup(record: DemoVenueRecord, outletId: string): VenueBookingSetup {
+  const setup = record.setups[outletId];
+  if (!setup) throw new PartnerApiError('Set up bookings for this outlet first.', 409, 'not_configured');
+  return setup;
+}
+
+/**
+ * Every outlet's booking setup and what stops guests booking it, the Partner
+ * page's working hours (slot and table grids use them) and, for owners, the
+ * payment details advances are paid to.
+ *
+ * BACKEND: GET /api/partner/booking-setup → PartnerBookingSetupView
+ *   (permission bookings.setup, feature bookings).
+ */
+export async function getBookingSetup(session: PartnerSession): Promise<PartnerBookingSetupView> {
+  if (backendEnabled()) return bff<PartnerBookingSetupView>('GET', '/booking-setup');
+
+  await pause(300);
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'bookings.setup', 'bookings');
+  const record = venueRecord(state, account);
+  return {
+    outlets: ownOutlets(state, account.id).map((outlet) => setupOutletView(record, outlet)),
+    workingHours: structuredClone(record.profile.workingHours),
+    payout: session.user.role === 'owner' && record.payout ? structuredClone(record.payout) : null,
+  };
+}
+
+/**
+ * Set up (or change) what guests can book at an outlet: ONE booking type,
+ * its units, schedule, rules and payment. Existing units keep their `id`
+ * (renaming one is fine); new units omit it.
+ *
+ * BACKEND: PUT /api/partner/booking-setup/:outletId { VenueBookingSetupInput }
+ *   → PartnerBookingSetupOutlet | 422 validation
+ *   | 409 bookings_exist, details { refs } — the change (type, slot length,
+ *     sessions, removed units) would move active upcoming bookings off the
+ *     grid (conflictingBookingRefs).
+ */
+export async function saveBookingSetup(
+  session: PartnerSession,
+  outletId: string,
+  input: VenueBookingSetupInput,
+): Promise<PartnerBookingSetupOutlet> {
+  if (backendEnabled()) {
+    return bff<PartnerBookingSetupOutlet>('PUT', `/booking-setup/${encodeURIComponent(outletId)}`, input);
+  }
+
+  await pause(450);
+  const { state, outlet, record } = setupContext(session, outletId);
+  const problems = bookingSetupProblems(input);
+  if (problems.length > 0) throw new PartnerApiError(problems[0], 422, 'validation');
+  const existing = record.setups[outletId];
+  const knownUnits = new Set(existing?.units.map((unit) => unit.id) ?? []);
+  const seat = input.type === 'seat';
+  const single = input.type === 'table' || input.type === 'day';
+  const next: VenueBookingSetup = {
+    outletId,
+    enabled: input.enabled,
+    type: input.type,
+    units: input.units.map((unit) => ({
+      id: unit.id && knownUnits.has(unit.id) ? unit.id : randomId('unt'),
+      name: unit.name.trim(),
+      count: unit.count,
+      capacity: seat ? 1 : unit.capacity,
+      minParty: seat ? 1 : unit.minParty,
+      priceMinor: unit.priceMinor,
+      priceBasis: seat ? 'per_unit' : unit.priceBasis,
+    })),
+    slotMinutes: input.type === 'day' ? 1440 : input.slotMinutes,
+    sessions: seat ? structuredClone(input.sessions) : [],
+    dayCheckIn: input.type === 'day' ? input.dayCheckIn : '',
+    dayCheckOut: input.type === 'day' ? input.dayCheckOut : '',
+    rules: {
+      ...input.rules,
+      maxUnitsPerBooking: single ? 1 : input.rules.maxUnitsPerBooking,
+      cancellationNote: input.rules.cancellationNote.trim(),
+      houseRules: input.rules.houseRules.map((rule) => rule.trim()).filter(Boolean),
+      bookingNote: input.rules.bookingNote.trim(),
+    },
+    payment: isAdvanceMode(input.payment.mode) ? { ...input.payment } : { mode: input.payment.mode },
+    dateOverrides: existing?.dateOverrides ?? [],
+    updatedAt: new Date().toISOString(),
+  };
+  if (existing) {
+    const hours = record.profile.workingHours;
+    const moved = bookingsMovedOffGrid(record.bookings, outletId, { setup: existing, hours }, { setup: next, hours }, Date.now());
+    if (moved.length > 0) throw bookingsExistError(moved);
+  }
+  record.setups[outletId] = next;
+  persist(state);
+  return setupOutletView(record, outlet);
+}
+
+/**
+ * The master switch: guests can book the outlet only while it's on.
+ *
+ * BACKEND: PATCH /api/partner/booking-setup/:outletId { enabled }
+ *   → PartnerBookingSetupOutlet | 409 not_configured before the first save.
+ */
+export async function setOutletBookingsEnabled(
+  session: PartnerSession,
+  outletId: string,
+  enabled: boolean,
+): Promise<PartnerBookingSetupOutlet> {
+  if (backendEnabled()) {
+    return bff<PartnerBookingSetupOutlet>('PATCH', `/booking-setup/${encodeURIComponent(outletId)}`, { enabled });
+  }
+
+  await pause(300);
+  const { state, outlet, record } = setupContext(session, outletId);
+  const setup = requireSetup(record, outletId);
+  setup.enabled = enabled;
+  setup.updatedAt = new Date().toISOString();
+  persist(state);
+  return setupOutletView(record, outlet);
+}
+
+/**
+ * Set one date apart: switch bookings off (a private event, a holiday) or
+ * handle that day's new bookings with another approval (e.g. decline them
+ * automatically). Bookings already made that day stay; cancel them from the
+ * booking if needed. Saving a date again replaces its override.
+ *
+ * BACKEND: PUT /api/partner/booking-setup/:outletId/dates { date, closed, note?, approval? }
+ *   → PartnerBookingSetupOutlet | 422 validation (needs closed=true or an
+ *   approval; past or > 365 days ahead).
+ */
+export async function setBookingDateOverride(
+  session: PartnerSession,
+  outletId: string,
+  input: VenueDateOverrideInput,
+): Promise<PartnerBookingSetupOutlet> {
+  if (backendEnabled()) {
+    return bff<PartnerBookingSetupOutlet>('PUT', `/booking-setup/${encodeURIComponent(outletId)}/dates`, input);
+  }
+
+  await pause(300);
+  const { state, outlet, record } = setupContext(session, outletId);
+  const setup = requireSetup(record, outletId);
+  const today = istDay();
+  const problem = dateOverrideProblem(input, today);
+  if (problem) throw new PartnerApiError(problem, 422, 'validation');
+  setup.dateOverrides = [
+    ...setup.dateOverrides.filter((override) => override.date !== input.date && override.date >= today),
+    {
+      date: input.date,
+      closed: input.closed,
+      note: input.note?.trim() ?? '',
+      // A closed date takes no bookings, so how to handle them doesn't apply.
+      ...(input.approval && !input.closed ? { approval: input.approval } : {}),
+    },
+  ].sort((a, b) => a.date.localeCompare(b.date));
+  setup.updatedAt = new Date().toISOString();
+  persist(state);
+  return setupOutletView(record, outlet);
+}
+
+/** BACKEND: DELETE /api/partner/booking-setup/:outletId/dates/:date → PartnerBookingSetupOutlet (bookings back on). */
+export async function removeBookingDateOverride(
+  session: PartnerSession,
+  outletId: string,
+  date: string,
+): Promise<PartnerBookingSetupOutlet> {
+  if (backendEnabled()) {
+    return bff<PartnerBookingSetupOutlet>(
+      'DELETE',
+      `/booking-setup/${encodeURIComponent(outletId)}/dates/${encodeURIComponent(date)}`,
+    );
+  }
+
+  await pause(300);
+  const { state, outlet, record } = setupContext(session, outletId);
+  const setup = requireSetup(record, outletId);
+  setup.dateOverrides = setup.dateOverrides.filter((override) => override.date !== date);
+  setup.updatedAt = new Date().toISOString();
+  persist(state);
+  return setupOutletView(record, outlet);
+}
+
+/**
+ * What guests would see when booking the outlet on `date` — a preview of the
+ * app (every unit, before party-size filtering).
+ *
+ * BACKEND: GET /api/partner/booking-setup/:outletId/availability?date=YYYY-MM-DD → VenueAvailability
+ */
+export async function getBookingAvailability(
+  session: PartnerSession,
+  outletId: string,
+  date: string,
+): Promise<VenueAvailability> {
+  if (backendEnabled()) {
+    return bff<VenueAvailability>(
+      'GET',
+      `/booking-setup/${encodeURIComponent(outletId)}/availability?date=${encodeURIComponent(date)}`,
+    );
+  }
+
+  await pause(250);
+  if (!isDayString(date)) throw new PartnerApiError('Pick a date.', 400, 'invalid_input');
+  const { record } = setupContext(session, outletId);
+  return demoAvailability({
+    outletId,
+    date,
+    setup: record.setups[outletId] ?? null,
+    hours: record.profile.workingHours,
+    bookings: record.bookings,
+    now: Date.now(),
+  });
+}
+
+/**
+ * Where UPI advances are paid (and, later, payouts): owner only. The bank
+ * account number is write-only — only its last 4 digits come back.
+ *
+ * BACKEND: GET /api/partner/payout → { payout: VenuePayoutDetails | null }
+ */
+export async function getVenuePayout(session: PartnerSession): Promise<VenuePayoutDetails | null> {
+  if (backendEnabled()) return (await bff<{ payout: VenuePayoutDetails | null }>('GET', '/payout')).payout ?? null;
+
+  await pause(250);
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'payouts', 'bookings');
+  return structuredClone(venueRecord(state, account).payout);
+}
+
+/**
+ * BACKEND: PUT /api/partner/payout { VenuePayoutInput } → { payout } | 422 validation.
+ *   Omit `bank.accountNumber` to keep the stored one; `bank: null` removes the account.
+ */
+export async function saveVenuePayout(session: PartnerSession, input: VenuePayoutInput): Promise<VenuePayoutDetails> {
+  if (backendEnabled()) {
+    const { payout } = await bff<{ payout: VenuePayoutDetails | null }>('PUT', '/payout', input);
+    if (!payout) throw new PartnerApiError('Saving returned an unexpected response. Try again.', 502, 'bad_response');
+    return payout;
+  }
+
+  await pause(450);
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'payouts', 'bookings');
+  const record = venueRecord(state, account);
+  const storedBank = record.payout?.bank;
+  const problems = payoutProblems(input, { accountOnFile: !!storedBank });
+  if (problems.length > 0) throw new PartnerApiError(problems[0], 422, 'validation');
+  const bank =
+    input.bank === null
+      ? undefined
+      : input.bank
+        ? {
+            accountHolder: input.bank.accountHolder.trim(),
+            accountNumberLast4: input.bank.accountNumber?.trim().slice(-4) ?? storedBank?.accountNumberLast4 ?? '',
+            ifsc: input.bank.ifsc.trim().toUpperCase(),
+            ...(input.bank.bankName?.trim() ? { bankName: input.bank.bankName.trim() } : {}),
+          }
+        : storedBank;
+  record.payout = {
+    ...(input.upiId?.trim() ? { upiId: input.upiId.trim() } : {}),
+    payeeName: input.payeeName.trim(),
+    ...(bank ? { bank } : {}),
+    updatedAt: new Date().toISOString(),
+    updatedBy: session.user.userId,
+  };
+  persist(state);
+  return structuredClone(record.payout);
+}
+
+// ── Online payments (online advances through Cashfree) ──────────────────────
+// Lessgo makes each partner a Cashfree sub-merchant ("Embedded Payments
+// Partner"): guests' online advances settle to the partner's own account and
+// Lessgo takes no fee. Owners only (permission payouts), in-store partners
+// (feature bookings).
+
+function onlinePaymentsOf(body: { onlinePayments?: OnlinePaymentsView } | null): OnlinePaymentsView {
+  if (!body?.onlinePayments) {
+    throw new PartnerApiError('The partner service returned an unexpected response. Try again.', 502, 'bad_response');
+  }
+  return body.onlinePayments;
+}
+
+/** DUMMY: the demo runs on the offers service's built-in test provider. */
+function demoOnlinePaymentsView(record: DemoVenueRecord): OnlinePaymentsView {
+  const online = record.onlinePayments;
+  return structuredClone({
+    available: true,
+    mode: 'test',
+    status: online?.status ?? 'not_started',
+    ...(online ? { account: online.account } : {}),
+  });
+}
+
+/** DUMMY: the guarded record for the online payments routes. */
+function onlinePaymentsContext(session: PartnerSession) {
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'payouts', 'bookings');
+  return { state, account, record: venueRecord(state, account) };
+}
+
+/**
+ * The owner's online payments account: whether Lessgo takes online payments
+ * here (`available`; the portal hides online advances when it doesn't), the
+ * mode (test / sandbox / production) and the account's status.
+ *
+ * DUMMY: available in test mode; nothing started unless the demo seeded it.
+ * BACKEND: GET /api/partner/online-payments → { onlinePayments: OnlinePaymentsView }
+ *   (permission payouts = owners, feature bookings).
+ */
+export async function getOnlinePayments(session: PartnerSession): Promise<OnlinePaymentsView> {
+  if (backendEnabled()) return onlinePaymentsOf(await bff<{ onlinePayments?: OnlinePaymentsView }>('GET', '/online-payments'));
+
+  await pause(250);
+  return demoOnlinePaymentsView(onlinePaymentsContext(session).record);
+}
+
+/**
+ * Create the partner's Cashfree account (once; starting again returns it).
+ * The owner verifies the business on Cashfree's page next
+ * (getOnlinePaymentsOnboardingLink).
+ *
+ * DUMMY: the account is active straight away, like the test provider's.
+ * BACKEND: POST /api/partner/online-payments/start { phone, legalName?, email? } → { onlinePayments }
+ *   | 422 validation (mobile, email, business name) | 409 merchant_email_taken
+ *   | 422 payments_rejected (Cashfree refused) | 409 not_configured (not available here).
+ */
+export async function startOnlinePayments(session: PartnerSession, input: OnlinePaymentsStartInput): Promise<OnlinePaymentsView> {
+  if (backendEnabled()) {
+    return onlinePaymentsOf(await bff<{ onlinePayments?: OnlinePaymentsView }>('POST', '/online-payments/start', input));
+  }
+
+  await pause(600);
+  const { state, account, record } = onlinePaymentsContext(session);
+  if (!record.onlinePayments) {
+    const name = (input.legalName?.trim() || account.legalName).slice(0, 100);
+    const email = (input.email?.trim() || session.user.email || account.contactEmail).toLowerCase();
+    const problem = onlinePaymentsStartProblems({ legalName: name, email, phone: input.phone })[0];
+    if (problem) throw new PartnerApiError(problem, 422, 'validation');
+    record.onlinePayments = demoOnlineAccount(account, { name, email, phone: normaliseMobile(input.phone) ?? input.phone }, new Date().toISOString());
+    persist(state);
+  }
+  return demoOnlinePaymentsView(record);
+}
+
+/**
+ * Cashfree's page where the owner verifies the business (KYC) — valid for
+ * about an hour; Cashfree sends them back to
+ * /partner/venue-bookings/setup?payments=onboarding. No link once the account
+ * is active.
+ *
+ * DUMMY: the demo's accounts are active at once, so there's never a link.
+ * BACKEND: POST /api/partner/online-payments/onboarding-link → { onlinePayments, link?: { url, expiresAt? } }
+ *   | 409 invalid_state (start first) | 409 not_configured.
+ */
+export async function getOnlinePaymentsOnboardingLink(
+  session: PartnerSession,
+): Promise<{ onlinePayments: OnlinePaymentsView; link?: { url: string; expiresAt?: string } }> {
+  if (backendEnabled()) {
+    const body = await bff<{ onlinePayments?: OnlinePaymentsView; link?: { url: string; expiresAt?: string } }>(
+      'POST',
+      '/online-payments/onboarding-link',
+    );
+    return { onlinePayments: onlinePaymentsOf(body), ...(body.link?.url ? { link: body.link } : {}) };
+  }
+
+  await pause(400);
+  const { record } = onlinePaymentsContext(session);
+  if (!record.onlinePayments) throw new PartnerApiError('Start online payments first.', 409, 'invalid_state');
+  return { onlinePayments: demoOnlinePaymentsView(record) };
+}
+
+/**
+ * Ask Cashfree where the account stands now (the offers service also re-checks
+ * pending accounts every 15 minutes and on Cashfree's webhook).
+ *
+ * BACKEND: POST /api/partner/online-payments/refresh → { onlinePayments }
+ */
+export async function refreshOnlinePayments(session: PartnerSession): Promise<OnlinePaymentsView> {
+  if (backendEnabled()) return onlinePaymentsOf(await bff<{ onlinePayments?: OnlinePaymentsView }>('POST', '/online-payments/refresh'));
+
+  await pause(400);
+  return demoOnlinePaymentsView(onlinePaymentsContext(session).record);
+}
+
+export interface VenueBookingFilters {
+  /** Ignored for cashiers: they only ever see their own outlet. */
+  outletId?: string;
+  statuses?: VenueBookingStatus[];
+  /** IST days, inclusive; the server defaults to today … +30 days. */
+  from?: string;
+  to?: string;
+}
+
+function withActions(booking: DemoVenueBooking): PartnerVenueBooking {
+  return { ...structuredClone(booking), actions: demoBookingActions(booking, Date.now()) };
+}
+
+/**
+ * Lessgo-hosted bookings at the partner's outlets, earliest first.
+ *
+ * BACKEND: GET /api/partner/bookings?outletId=&status=a,b&from=YYYY-MM-DD&to=YYYY-MM-DD
+ *   → { bookings: PartnerVenueBooking[] } (permission bookings; cashiers only
+ *   get their outlet). Each booking lists the `actions` this login can take.
+ */
+export async function listVenueBookings(
+  session: PartnerSession,
+  filters: VenueBookingFilters = {},
+): Promise<PartnerVenueBooking[]> {
+  if (backendEnabled()) {
+    const query = new URLSearchParams();
+    if (filters.outletId) query.set('outletId', filters.outletId);
+    if (filters.statuses?.length) query.set('status', filters.statuses.join(','));
+    if (filters.from) query.set('from', filters.from);
+    if (filters.to) query.set('to', filters.to);
+    const search = query.toString();
+    return (await bff<{ bookings: PartnerVenueBooking[] }>('GET', `/bookings${search ? `?${search}` : ''}`)).bookings;
+  }
+
+  await pause(300);
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'bookings', 'bookings');
+  const today = istDay();
+  const from = filters.from ?? today;
+  const to = filters.to ?? addDays(today, 30);
+  const outletId = session.user.role === 'cashier' ? session.user.outletId : filters.outletId;
+  return venueRecord(state, account)
+    .bookings.filter(
+      (booking) =>
+        booking.date >= from &&
+        booking.date <= to &&
+        (!outletId || booking.outletId === outletId) &&
+        (!filters.statuses?.length || filters.statuses.includes(booking.status)),
+    )
+    .sort((a, b) => a.startsAt.localeCompare(b.startsAt))
+    .map(withActions);
+}
+
+function demoBooking(session: PartnerSession, bookingId: string) {
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'bookings', 'bookings');
+  const record = venueRecord(state, account);
+  const booking = record.bookings.find(
+    (candidate) =>
+      candidate.id === bookingId && (session.user.role !== 'cashier' || candidate.outletId === session.user.outletId),
+  );
+  if (!booking) throw new PartnerApiError('Booking not found.', 404, 'not_found');
+  return { state, record, booking };
+}
+
+/** BACKEND: GET /api/partner/bookings/:bookingId → PartnerVenueBooking */
+export async function getVenueBooking(session: PartnerSession, bookingId: string): Promise<PartnerVenueBooking> {
+  if (backendEnabled()) return bff<PartnerVenueBooking>('GET', `/bookings/${encodeURIComponent(bookingId)}`);
+
+  await pause(200);
+  return withActions(demoBooking(session, bookingId).booking);
+}
+
+/**
+ * Act on a booking — one of `booking.actions`. decline and cancel need a
+ * reason (the guest sees it); verify_payment says the guest's UPI advance
+ * reached the partner's account (and confirms a pending booking); accept
+ * takes an automatically declined booking anyway. Online advances are
+ * verified and refunded by the payment gateway: no verify_payment, and
+ * mark_refunded only after an automatic refund failed.
+ *
+ * BACKEND: POST /api/partner/bookings/:bookingId/actions { action, reason? }
+ *   → PartnerVenueBooking | 409 invalid_state (no longer allowed)
+ *   | 409 slot_unavailable (accept: the slot has filled up) | 422 validation.
+ */
+export async function actOnVenueBooking(
+  session: PartnerSession,
+  bookingId: string,
+  input: PartnerBookingActionInput,
+): Promise<PartnerVenueBooking> {
+  if (backendEnabled()) {
+    return bff<PartnerVenueBooking>('POST', `/bookings/${encodeURIComponent(bookingId)}/actions`, input);
+  }
+
+  await pause(400);
+  const { state, record, booking } = demoBooking(session, bookingId);
+  if (!demoBookingActions(booking, Date.now()).includes(input.action)) {
+    throw new PartnerApiError('This booking has changed — refresh and try again.', 409, 'invalid_state');
+  }
+  const reason = input.reason?.trim() ?? '';
+  const needsReason = input.action === 'decline' || input.action === 'cancel';
+  if (needsReason && (!reason || reason.length > BOOKING_SETUP_LIMITS.reason)) {
+    throw new PartnerApiError('Tell the guest why, in up to 200 characters.', 422, 'validation');
+  }
+  const now = new Date().toISOString();
+  const { payment } = booking;
+  const close = (status: VenueBookingStatus) => {
+    booking.status = status;
+    booking.closedAt = now;
+    booking.closedBy = 'partner';
+    delete booking.holdExpiresAt;
+  };
+  const confirm = () => {
+    booking.status = 'confirmed';
+    booking.confirmedAt = now;
+    delete booking.holdExpiresAt;
+  };
+  switch (input.action) {
+    case 'confirm':
+      confirm();
+      break;
+    case 'accept': {
+      const setup = record.setups[booking.outletId];
+      if (!setup || !fitsGrid(booking, setup, record.profile.workingHours)) {
+        throw new PartnerApiError('That time isn’t on your booking setup any more, so it can’t be accepted.', 409, 'slot_unavailable');
+      }
+      if (!slotHasRoom(record.bookings, setup, booking)) {
+        throw new PartnerApiError('That time just sold out. Pick another.', 409, 'slot_unavailable');
+      }
+      confirm();
+      delete booking.autoDeclined;
+      delete booking.closedAt;
+      delete booking.closedBy;
+      delete booking.statusReason;
+      // Nothing was asked for when it was declined; now the advance is due.
+      payment.status = isAdvanceMode(payment.mode) && payment.advanceMinor > 0 ? 'due' : 'not_required';
+      break;
+    }
+    case 'decline':
+    case 'cancel':
+      // Money the guest sent comes back (online: refunded automatically); nothing is due any more.
+      partnerCloseDemoBooking(booking, input.action === 'decline' ? 'declined' : 'cancelled', reason, now);
+      break;
+    case 'verify_payment':
+      payment.status = 'verified';
+      payment.verifiedAt = now;
+      if (booking.status === 'pending') confirm();
+      break;
+    case 'check_in':
+      close('completed');
+      break;
+    case 'no_show':
+      close('no_show');
+      break;
+    case 'mark_refunded':
+      payment.status = 'refunded';
+      payment.refundedAt = now;
+      break;
+  }
+  booking.updatedAt = now;
+  persist(state);
+  return withActions(booking);
+}
+
+/**
+ * Bookings and questions received in the last `days` IST days (Insights).
+ *
+ * DUMMY: the offers service's rules (venueAnalytics.ts) over the demo
+ *   bookings and questions.
+ * BACKEND: GET /api/partner/venue-analytics?days&outletId → VenueAnalytics
+ *   (permission bookings.setup, feature bookings; days 1–180, default 30).
+ */
+export async function getVenueAnalytics(
+  session: PartnerSession,
+  options: { days?: number; outletId?: string } = {},
+): Promise<VenueAnalytics> {
+  const days = options.days ?? DEFAULT_ANALYTICS_DAYS;
+  if (backendEnabled()) {
+    const query = [`days=${days}`, ...(options.outletId ? [`outletId=${encodeURIComponent(options.outletId)}`] : [])].join('&');
+    return bff<VenueAnalytics>('GET', `/venue-analytics?${query}`);
+  }
+
+  await pause(300);
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'bookings.setup', 'bookings');
+  if (!Number.isInteger(days) || days < 1 || days > MAX_ANALYTICS_DAYS) {
+    throw new PartnerApiError(`days must be 1–${MAX_ANALYTICS_DAYS}.`, 400, 'invalid_input');
+  }
+  const record = venueRecord(state, account);
+  const { outletId } = options;
+  return venueAnalytics({
+    days,
+    now: Date.now(),
+    ...(outletId ? { outletId } : {}),
+    bookings: record.bookings.filter((booking) => !outletId || booking.outletId === outletId),
+    queries: record.queries.filter((query) => !outletId || query.outletId === outletId),
+  });
+}
+
+function queriesOf(session: PartnerSession) {
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  demoGuard(session, account, 'queries', 'queries');
+  return { state, queries: venueRecord(state, account).queries };
+}
+
+function demoQuery(session: PartnerSession, queryId: string) {
+  const { state, queries } = queriesOf(session);
+  const query = queries.find((candidate) => candidate.id === queryId);
+  if (!query) throw new PartnerApiError('Query not found.', 404, 'not_found');
+  return { state, query };
+}
+
+/**
+ * Questions groups sent from the app, newest message first.
+ *
+ * BACKEND: GET /api/partner/queries?status=open,answered → { queries: PartnerVenueQuery[] }
+ *   (no status = all).
+ */
+export async function listVenueQueries(
+  session: PartnerSession,
+  statuses: readonly VenueQueryStatus[] = [],
+): Promise<PartnerVenueQuery[]> {
+  if (backendEnabled()) {
+    const search = statuses.length ? `?status=${statuses.join(',')}` : '';
+    return (await bff<{ queries: PartnerVenueQuery[] }>('GET', `/queries${search}`)).queries;
+  }
+
+  await pause(250);
+  return structuredClone(
+    queriesOf(session)
+      .queries.filter((query) => statuses.length === 0 || statuses.includes(query.status))
+      .sort((a, b) => b.lastMessageAt.localeCompare(a.lastMessageAt)),
+  );
+}
+
+/** BACKEND: GET /api/partner/queries/:queryId → PartnerVenueQuery (and marks it read). */
+export async function getVenueQuery(session: PartnerSession, queryId: string): Promise<PartnerVenueQuery> {
+  if (backendEnabled()) return bff<PartnerVenueQuery>('GET', `/queries/${encodeURIComponent(queryId)}`);
+
+  await pause(200);
+  const { state, query } = demoQuery(session, queryId);
+  if (query.unread) {
+    query.unread = false;
+    persist(state);
+  }
+  return structuredClone(query);
+}
+
+/**
+ * Reply to a query; the guest gets a notification in the app.
+ *
+ * BACKEND: POST /api/partner/queries/:queryId/messages { text }
+ *   → PartnerVenueQuery (status "answered") | 409 when closed | 422 validation.
+ */
+export async function replyToVenueQuery(session: PartnerSession, queryId: string, text: string): Promise<PartnerVenueQuery> {
+  if (backendEnabled()) {
+    return bff<PartnerVenueQuery>('POST', `/queries/${encodeURIComponent(queryId)}/messages`, { text });
+  }
+
+  await pause(350);
+  const { state, query } = demoQuery(session, queryId);
+  const message = text.trim();
+  if (!message || message.length > 1000) throw new PartnerApiError('Write a reply of up to 1,000 characters.', 422, 'validation');
+  if (query.status === 'closed') throw new PartnerApiError('Reopen the query to reply.', 409, 'invalid_state');
+  const at = new Date().toISOString();
+  query.messages.push({ id: randomId('vqm'), from: 'partner', text: message, at });
+  query.status = 'answered';
+  query.lastMessageAt = at;
+  query.unread = false;
+  persist(state);
+  return structuredClone(query);
+}
+
+/**
+ * Close a query (nothing left to answer) or reopen it.
+ *
+ * BACKEND: PATCH /api/partner/queries/:queryId { status: "open" | "closed" } → PartnerVenueQuery
+ */
+export async function setVenueQueryStatus(
+  session: PartnerSession,
+  queryId: string,
+  status: 'open' | 'closed',
+): Promise<PartnerVenueQuery> {
+  if (backendEnabled()) return bff<PartnerVenueQuery>('PATCH', `/queries/${encodeURIComponent(queryId)}`, { status });
+
+  await pause(250);
+  const { state, query } = demoQuery(session, queryId);
+  // Reopened threads are "answered" again when the partner had the last word.
+  query.status = status === 'closed' ? 'closed' : query.messages.at(-1)?.from === 'partner' ? 'answered' : 'open';
+  persist(state);
+  return structuredClone(query);
+}
+
+// ── Notifications ───────────────────────────────────────────────────────────
+// Booking and question alerts. Every login has its own inbox (the bell);
+// owners choose who gets alerts (default: the owners; counter staff only get
+// their own outlet's bookings), and each login turns Web Push on per device.
+
+/** DUMMY: the partner's alert list and inboxes; the inboxes follow the demo bookings, so they're re-made each IST day. */
+function notificationRecord(state: DemoState, account: PartnerAccount, now = Date.now()): DemoNotificationRecord {
+  const records = (state.notifications ??= {});
+  const today = istDay(now);
+  let record = records[account.id];
+  if (!record) {
+    const saved = DEMO_ALERT_RECIPIENTS[account.id];
+    record = { ...(saved ? { recipients: [...saved] } : {}), inbox: {}, day: today };
+    records[account.id] = record;
+  } else if (record.day !== today) {
+    record.inbox = {};
+    record.day = today;
+  }
+  return record;
+}
+
+/** DUMMY: the partner's logins that can sign in (the offers service's active logins). */
+function activeLogins(state: DemoState, partnerId: string): PartnerUser[] {
+  return state.users.filter((member) => member.partnerId === partnerId && state.credentials[member.userId]?.status === 'active');
+}
+
+/** DUMMY: the signed-in login's inbox, newest first, made on first use. */
+function demoInbox(session: PartnerSession): { state: DemoState; inbox: PartnerNotification[] } {
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  const record = notificationRecord(state, account);
+  let inbox = record.inbox[session.user.userId];
+  if (!inbox) {
+    const logins = activeLogins(state, account.id);
+    const login = logins.find((member) => member.userId === session.user.userId) ?? session.user;
+    inbox = seedDemoInbox(venueRecord(state, account), logins, record.recipients, login, Date.now());
+    record.inbox[session.user.userId] = inbox;
+    persist(state);
+  }
+  return { state, inbox };
+}
+
+const unreadIn = (inbox: readonly PartnerNotification[]) => inbox.filter((notification) => !notification.read).length;
+
+/** DUMMY: the offers service's `nextBefore` cursor, "<ISO time>~<id>" (opaque to the portal). */
+const demoCursor = (notification: PartnerNotification) => `${notification.createdAt}~${notification.id}`;
+
+/** DUMMY: newest first, ties on the time by id (descending) — the offers service's order. */
+function demoNewestFirst(a: PartnerNotification, b: PartnerNotification): number {
+  return b.createdAt.localeCompare(a.createdAt) || (b.id < a.id ? -1 : b.id > a.id ? 1 : 0);
+}
+
+/** DUMMY: after `cursor` in that order (the stand-in may read its own cursor; the portal never does). */
+function demoOlderThan(notification: PartnerNotification, cursor: string): boolean {
+  const [at, id] = cursor.split('~');
+  return notification.createdAt < at || (notification.createdAt === at && !!id && notification.id < id);
+}
+
+/**
+ * The signed-in login's notifications, newest first (the bell's list).
+ *
+ * BACKEND: GET /api/partner/notifications?before&limit (limit 1–100, default 30)
+ *   → { notifications, unread, nextBefore? } — `nextBefore` is an opaque
+ *   cursor: send it back unchanged (URL-encoded) as `before` for older ones.
+ */
+export async function listPartnerNotifications(
+  session: PartnerSession,
+  options: { before?: string; limit?: number } = {},
+): Promise<PartnerNotificationsPage> {
+  if (backendEnabled()) {
+    const query = [
+      ...(options.before ? [`before=${encodeURIComponent(options.before)}`] : []),
+      ...(options.limit ? [`limit=${options.limit}`] : []),
+    ].join('&');
+    return bff<PartnerNotificationsPage>('GET', `/notifications${query ? `?${query}` : ''}`);
+  }
+
+  await pause(200);
+  const { inbox } = demoInbox(session);
+  const limit = Math.min(Math.max(1, Math.floor(options.limit ?? 30)), 100);
+  const sorted = [...inbox].sort(demoNewestFirst);
+  const before = options.before;
+  const older = before ? sorted.filter((notification) => demoOlderThan(notification, before)) : sorted;
+  const page = older.slice(0, limit);
+  return {
+    notifications: structuredClone(page),
+    unread: unreadIn(inbox),
+    ...(older.length > limit ? { nextBefore: demoCursor(page[page.length - 1]) } : {}),
+  };
+}
+
+/** BACKEND: GET /api/partner/notifications/unread → { unread } (the bell asks every minute while the tab is visible). */
+export async function getUnreadNotificationCount(session: PartnerSession): Promise<number> {
+  if (backendEnabled()) return (await bff<{ unread: number }>('GET', '/notifications/unread')).unread;
+  return unreadIn(demoInbox(session).inbox);
+}
+
+/** BACKEND: POST /api/partner/notifications/read { ids? } (none = all) → { unread }. */
+export async function markNotificationsRead(session: PartnerSession, ids?: readonly string[]): Promise<number> {
+  if (backendEnabled()) {
+    return (await bff<{ unread: number }>('POST', '/notifications/read', ids ? { ids: [...ids] } : {})).unread;
+  }
+
+  await pause(150);
+  const { state, inbox } = demoInbox(session);
+  for (const notification of inbox) if (!ids || ids.includes(notification.id)) notification.read = true;
+  persist(state);
+  return unreadIn(inbox);
+}
+
+function demoNotificationSettings(session: PartnerSession, state: DemoState, record: DemoNotificationRecord): PartnerNotificationSettings {
+  const outlets = ownOutlets(state, session.partner.id);
+  const recipients = activeLogins(state, session.partner.id).map((login) => {
+    const outletName = login.role === 'cashier' ? outlets.find((outlet) => outlet.id === login.outletId)?.name : undefined;
+    return {
+      userId: login.userId,
+      name: login.name,
+      role: login.role,
+      ...(outletName ? { outletName } : {}),
+      selected: record.recipients ? record.recipients.includes(login.userId) : login.role === 'owner',
+    };
+  });
+  return {
+    recipients,
+    receivesAlerts: recipients.some((recipient) => recipient.userId === session.user.userId && recipient.selected),
+    canEdit: can(session.user.role, 'notifications.settings'),
+    // Nothing can push to the demo: devices are a live-portal feature.
+    push: { configured: false, devices: 0 },
+  };
+}
+
+/**
+ * Who gets booking and question alerts, whether this login does, and Web
+ * Push for its devices.
+ *
+ * BACKEND: GET /api/partner/notifications/settings → PartnerNotificationSettings
+ *   (recipients = the partner's active logins; never saved = the owners).
+ */
+export async function getNotificationSettings(session: PartnerSession): Promise<PartnerNotificationSettings> {
+  if (backendEnabled()) return bff<PartnerNotificationSettings>('GET', '/notifications/settings');
+
+  await pause(200);
+  const state = store();
+  return demoNotificationSettings(session, state, notificationRecord(state, partnerById(session.partner.id, state)));
+}
+
+/**
+ * Choose who gets alerts (owners). Counter staff on the list only get
+ * bookings at their own outlet, never questions; it applies to new alerts.
+ *
+ * BACKEND: PUT /api/partner/notifications/settings { recipientUserIds }
+ *   → PartnerNotificationSettings | 403 forbidden (not an owner)
+ *   | 422 validation (unknown or inactive logins).
+ */
+export async function saveNotificationSettings(
+  session: PartnerSession,
+  input: PartnerNotificationSettingsInput,
+): Promise<PartnerNotificationSettings> {
+  if (backendEnabled()) return bff<PartnerNotificationSettings>('PUT', '/notifications/settings', input);
+
+  await pause(300);
+  if (!can(session.user.role, 'notifications.settings')) {
+    throw new PartnerApiError('Only the account owner can choose who gets booking alerts.', 403, 'forbidden');
+  }
+  const state = store();
+  const account = partnerById(session.partner.id, state);
+  const known = new Set(activeLogins(state, account.id).map((login) => login.userId));
+  const ids = [...new Set(input.recipientUserIds.map((id) => id.trim()))];
+  if (ids.some((id) => !known.has(id))) {
+    throw new PartnerApiError('Pick active logins of your team to get booking alerts.', 422, 'validation');
+  }
+  const record = notificationRecord(state, account);
+  const before = record.recipients ?? activeLogins(state, account.id).filter((login) => login.role === 'owner').map((login) => login.userId);
+  // Nothing new happens in the demo, so a login just added gets today's alerts made again (once).
+  for (const userId of ids) if (!before.includes(userId)) delete record.inbox[userId];
+  record.recipients = ids;
+  persist(state);
+  return demoNotificationSettings(session, state, record);
+}
+
+/**
+ * Turn Web Push on for this browser (its PushSubscription.toJSON()). A
+ * browser belongs to the login that turned it on last; a login has at most
+ * 10. Returns the login's device count.
+ *
+ * DUMMY: nothing can push to the demo, so this answers like a server without
+ *   Web Push keys (the settings say so first).
+ * BACKEND: POST /api/partner/notifications/push-subscriptions
+ *   { endpoint, keys: { p256dh, auth } } as the browser made them → { devices }
+ *   | 400 invalid_input (details.field "endpoint": not one of the browser push
+ *   services the server sends to — pushDevice.ts words it for the partner).
+ */
+export async function savePushSubscription(session: PartnerSession, input: PartnerPushSubscriptionInput): Promise<number> {
+  if (backendEnabled()) return (await bff<{ devices: number }>('POST', '/notifications/push-subscriptions', input)).devices;
+
+  await pause(200);
+  throw new PartnerApiError('Device notifications work on the live portal only.', 503, 'not_configured');
+}
+
+/** BACKEND: DELETE /api/partner/notifications/push-subscriptions { endpoint } → { devices } (this login's). */
+export async function removePushSubscription(session: PartnerSession, endpoint: string): Promise<number> {
+  if (backendEnabled()) {
+    return (await bff<{ devices: number }>('DELETE', '/notifications/push-subscriptions', { endpoint })).devices;
+  }
+  return 0;
+}
+
+const DEMO_IMAGE_EDGE: Record<PartnerMediaKind, number> = { logo: 320, cover: 1280, gallery: 960, brochure: 1600 };
+
+/**
+ * DUMMY: a downscaled JPEG data URL for images, so they survive reloads in
+ * the demo store; an object URL (this tab only) for PDFs.
+ */
+async function demoMediaUrl(file: File, kind: PartnerMediaKind): Promise<string> {
+  if (file.type.startsWith('image/')) {
+    try {
+      const bitmap = await createImageBitmap(file);
+      const scale = Math.min(1, DEMO_IMAGE_EDGE[kind] / Math.max(bitmap.width, bitmap.height));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+      canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+      const context = canvas.getContext('2d');
+      if (context) {
+        context.fillStyle = '#ffffff';
+        context.fillRect(0, 0, canvas.width, canvas.height);
+        context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      }
+      bitmap.close();
+      if (context) return canvas.toDataURL('image/jpeg', 0.8);
+    } catch {
+      // Not decodable here: fall back to an object URL.
+    }
+  }
+  return URL.createObjectURL(file);
+}
+
+/**
+ * Upload a Partner page image (logo, cover, gallery) or brochure; the URL it
+ * returns goes into the page, which is then saved with saveVenueProfile.
+ *
+ * DUMMY: nothing leaves the browser (demoMediaUrl), so editing works offline.
+ * BACKEND: POST /api/partner/media (multipart `kind` + `file`; the BFF
+ *   checks type and size and forwards to the gateway's POST /partner-media)
+ *   → { url, kind, fileName, contentType, size } | 400 invalid_input.
+ */
+export async function uploadPartnerMedia(
+  session: PartnerSession,
+  file: File,
+  kind: PartnerMediaKind,
+): Promise<PartnerMediaUpload> {
+  const problem = partnerMediaError(file, kind);
+  if (problem) throw new PartnerApiError(problem, 400, 'invalid_input');
+  if (backendEnabled()) {
+    const form = new FormData();
+    form.append('kind', kind);
+    form.append('file', file);
+    const uploaded = await bff<Partial<PartnerMediaUpload>>('POST', '/media', form);
+    if (typeof uploaded.url !== 'string' || !uploaded.url) {
+      throw new PartnerApiError('The upload service returned an unexpected response. Try again.', 502, 'bad_response');
+    }
+    return uploaded as PartnerMediaUpload;
+  }
+
+  await pause(300);
+  demoGuard(session, partnerById(session.partner.id), 'venue.write', 'venue_page');
+  return { url: await demoMediaUrl(file, kind), kind, fileName: file.name, contentType: file.type, size: file.size };
 }

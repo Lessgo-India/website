@@ -24,7 +24,7 @@
  *     proxy.ts, set NEXT_PUBLIC_PARTNER_LOGIN_URL) and delete demoStore.ts
  *     and dummyData.ts.
  */
-import { BACKEND_API } from '../config';
+import { BACKEND_API, SITE_URL } from '../config';
 
 export const PARTNER_PORTAL_CONFIG = {
   /** Public by default; set explicitly false only for an emergency shutdown. */
@@ -48,6 +48,14 @@ export function partnerApiBaseUrl(): string {
 
 // TODO: switch to a dedicated partner-support inbox once one exists.
 export const PARTNER_SUPPORT_EMAIL = 'hello@lessgo.in';
+
+/** Where partners ask about a Partner page Lessgo hid from the app. */
+export const PARTNER_PAGES_EMAIL = 'partners@lessgo.in';
+
+/** A partner's public page on the website: <site>/venues/<handle>. */
+export function publicVenueUrl(handle: string): string {
+  return `${SITE_URL || 'https://www.lessgo.in'}/venues/${encodeURIComponent(handle)}`;
+}
 
 /**
  * The sign-in page that goes into the credentials Lessgo sends partners.

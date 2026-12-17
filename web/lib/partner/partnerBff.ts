@@ -11,6 +11,7 @@
  *   GET  /api/partner/session               → GET  /partner-auth/session
  *   POST /api/partner/logout                → POST /partner-auth/logout
  *   POST /api/partner/applications/logo      → POST /partner-applications/logo
+ *   POST /api/partner/media                 → POST /partner-media
  *   *    /api/partner/<path>?<query>        → *    /partner/<path>?<query>
  *
  * Pure (no Next or server-only imports; dependencies are injected) so node's
@@ -27,6 +28,27 @@ export const PARTNER_BFF_MAX_BODY_BYTES = 64 * 1024;
 export const PARTNER_LOGO_MAX_BYTES = 10 * 1024 * 1024;
 const PARTNER_LOGO_REQUEST_MAX_BYTES = PARTNER_LOGO_MAX_BYTES + 64 * 1024;
 const PARTNER_LOGO_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp']);
+/** Partner page media (POST /api/partner/media): images ≤ 10 MB, brochures ≤ 25 MB. */
+export const PARTNER_MEDIA_IMAGE_MAX_BYTES = 10 * 1024 * 1024;
+export const PARTNER_MEDIA_BROCHURE_MAX_BYTES = 25 * 1024 * 1024;
+const PARTNER_MEDIA_REQUEST_MAX_BYTES = PARTNER_MEDIA_BROCHURE_MAX_BYTES + 64 * 1024;
+const PARTNER_MEDIA_IMAGE = {
+  types: PARTNER_LOGO_TYPES,
+  maxBytes: PARTNER_MEDIA_IMAGE_MAX_BYTES,
+  typeMessage: 'Choose a JPG, PNG or WebP image.',
+  sizeMessage: 'Images must be 10 MB or smaller.',
+};
+const PARTNER_MEDIA_RULES: Record<string, typeof PARTNER_MEDIA_IMAGE> = {
+  logo: PARTNER_MEDIA_IMAGE,
+  cover: PARTNER_MEDIA_IMAGE,
+  gallery: PARTNER_MEDIA_IMAGE,
+  brochure: {
+    types: new Set(['application/pdf', ...PARTNER_LOGO_TYPES]),
+    maxBytes: PARTNER_MEDIA_BROCHURE_MAX_BYTES,
+    typeMessage: 'Choose a PDF, JPG, PNG or WebP file.',
+    sizeMessage: 'Brochures must be 25 MB or smaller.',
+  },
+};
 /** Longer than the gateway's own downstream timeouts, like the admin BFF. */
 export const PARTNER_GATEWAY_TIMEOUT_MS = 20_000;
 
@@ -38,7 +60,7 @@ const IDEMPOTENCY_KEY_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 /** base64url session tokens (offers service), within RFC 6265 cookie-octets. */
 const SESSION_TOKEN_PATTERN = /^[A-Za-z0-9._~+/=-]{16,1024}$/;
 /** Handled by their own routes; never forwarded through the catch-all. */
-const RESERVED_FIRST_SEGMENTS = new Set(['applications', 'login', 'logout', 'session']);
+const RESERVED_FIRST_SEGMENTS = new Set(['applications', 'login', 'logout', 'media', 'session']);
 const NULL_BODY_STATUSES = new Set([204, 205, 304]);
 
 export type PartnerGatewayMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -51,7 +73,7 @@ export interface PartnerGatewayCall {
   search: string;
   /** JSON body; omitted when the browser sent none. */
   body?: Record<string, unknown>;
-  /** Multipart body for the public partner-application logo upload. */
+  /** Multipart body: the public partner-application logo and Partner page media uploads. */
   formData?: FormData;
   sessionToken?: string;
   idempotencyKey?: string;
@@ -497,6 +519,59 @@ export function createPartnerBffHandlers(deps: PartnerBffDeps) {
     return passThrough(result);
   }
 
+  /**
+   * POST /api/partner/media → gateway POST /partner-media: one Partner page
+   * image (logo / cover / gallery) or brochure for the signed-in partner, as
+   * multipart `kind` + `file`. Returns { url, kind, fileName, contentType, size }.
+   */
+  async function media(request: Request): Promise<Response> {
+    if (!deps.enabled()) return respond(404, NOT_FOUND);
+    if (!isSameOriginMutation(request)) return respond(403, CROSS_ORIGIN);
+    const { token, present } = sessionTokenOf(request);
+    if (!token) return respond(401, SIGNED_OUT, present ? [cleared()] : []);
+    const declaredLength = Number(request.headers.get('content-length') ?? 0);
+    if (Number.isFinite(declaredLength) && declaredLength > PARTNER_MEDIA_REQUEST_MAX_BYTES) {
+      return respond(413, TOO_LARGE);
+    }
+    if (!(request.headers.get('content-type') ?? '').toLowerCase().startsWith('multipart/form-data')) {
+      return respond(415, { message: 'Upload the file as multipart form data.', code: 'invalid_input' });
+    }
+
+    let form: FormData;
+    try {
+      form = await request.formData();
+    } catch {
+      return respond(400, INVALID);
+    }
+    const kinds = form.getAll('kind');
+    const files = form.getAll('file');
+    const file = files[0];
+    if ([...form.keys()].length !== 2 || kinds.length !== 1 || files.length !== 1 || typeof file === 'string') {
+      return respond(400, { message: 'Upload exactly one file with its kind.', code: 'invalid_input' });
+    }
+    const kind = kinds[0];
+    const rule = typeof kind === 'string' && Object.hasOwn(PARTNER_MEDIA_RULES, kind) ? PARTNER_MEDIA_RULES[kind] : null;
+    if (typeof kind !== 'string' || !rule) {
+      return respond(400, { message: 'Say what the file is for: logo, cover, gallery or brochure.', code: 'invalid_input' });
+    }
+    if (!rule.types.has(file.type.toLowerCase())) return respond(400, { message: rule.typeMessage, code: 'invalid_input' });
+    if (file.size <= 0 || file.size > rule.maxBytes) return respond(400, { message: rule.sizeMessage, code: 'invalid_input' });
+
+    // `kind` first, so the gateway knows the limits before the file streams in.
+    const upload = new FormData();
+    upload.append('kind', kind);
+    upload.append('file', file, file.name);
+    const result = await deps.callGateway({
+      method: 'POST',
+      path: '/partner-media',
+      search: '',
+      formData: upload,
+      sessionToken: token,
+      clientIp: clientIpOf(request),
+    });
+    return passThrough(result, result.status === 401 ? [cleared()] : []);
+  }
+
   /** /api/partner/<path> → gateway /partner/<path> with the session from the cookie. */
   async function forward(
     method: PartnerGatewayMethod,
@@ -552,6 +627,7 @@ export function createPartnerBffHandlers(deps: PartnerBffDeps) {
     logout,
     applications,
     applicationLogo,
+    media,
     GET: (request: Request, context: PartnerBffRouteContext) => forward('GET', request, context),
     POST: (request: Request, context: PartnerBffRouteContext) => forward('POST', request, context),
     PUT: (request: Request, context: PartnerBffRouteContext) => forward('PUT', request, context),
