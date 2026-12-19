@@ -151,9 +151,11 @@ Next.js assets and the main Lessgo routes untouched. To publish the subdomain:
 3. Keep Cloudflare SSL/TLS in **Full (strict)** mode and verify
    `https://design.lessgo.in` after Railway issues the certificate.
 
-For the Bug House workflow, deploy the gateway first, this website second, and
-mobile `0.0.414` or newer last. The website never receives the gateway admin
-key in browser code; its route handler keeps that credential server-side and
+For the Bug House feedback tab, deploy the notification service, then the
+gateway, this website, and mobile last. Feedback and feature requests share
+the report queue and alerts but have a Feedback tag and no app logs.
+The website never receives the gateway admin key in browser code;
+its route handler keeps that credential server-side and
 allowlists only the current dashboard and Bug House operations.
 
 ### Smart app download link

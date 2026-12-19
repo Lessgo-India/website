@@ -10,15 +10,17 @@ export function selectBugHouseReloadTarget(
 }
 
 export function formatBugDetailsForClipboard(bug, filedAt) {
+  const isFeedback = bug.kind === "feedback";
+  const label = isFeedback ? "Feedback" : "Bug";
   return [
-    "Bug details",
+    `${label} details`,
     `Title: ${bug.title || "Untitled report"}`,
     `Status: ${bug.done ? "Resolved" : "Open"}`,
     `Filed: ${filedAt}`,
-    `Screen: ${bug.screen || "Not provided"}`,
+    ...(isFeedback ? [] : [`Screen: ${bug.screen || "Not provided"}`]),
     `Reporter: ${bug.userName || "Unknown"}`,
     `User ID: ${bug.userId || "Unavailable"}`,
-    `Bug ID: ${bug.id}`,
+    `${label} ID: ${bug.id}`,
     "",
     "Description:",
     bug.description || "No description provided.",
