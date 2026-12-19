@@ -223,6 +223,7 @@ export type AdminBugStatus = "open" | "resolved" | "all";
 
 export interface AdminBugSummary {
   id: string;
+  kind?: "bug" | "feedback";
   title: string;
   description: string;
   screen: string | null;

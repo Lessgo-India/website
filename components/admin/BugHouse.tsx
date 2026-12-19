@@ -8,6 +8,7 @@ import {
   Circle,
   Clipboard,
   Copy,
+  Lightbulb,
   RefreshCw,
   Trash2,
 } from "lucide-react";
@@ -58,6 +59,8 @@ function BugReportCard({
   onToggleDone: (bug: AdminBugSummary) => void;
   onLoadLogs: (id: string) => Promise<string>;
 }) {
+  const isFeedback = bug.kind === "feedback";
+  const ReportIcon = isFeedback ? Lightbulb : Bug;
   const [logsOpen, setLogsOpen] = useState(false);
   const [logs, setLogs] = useState<string | null>(null);
   const [logsLoading, setLogsLoading] = useState(false);
@@ -75,7 +78,7 @@ function BugReportCard({
       setDetailsCopied(true);
       window.setTimeout(() => setDetailsCopied(false), 1_800);
     } catch {
-      setDetailsCopyError("Could not copy the bug details.");
+      setDetailsCopyError("Could not copy the report details.");
     }
   };
 
@@ -135,7 +138,7 @@ function BugReportCard({
           }`}
           aria-hidden="true"
         >
-          <Bug className="h-5 w-5" />
+          <ReportIcon className="h-5 w-5" />
         </div>
 
         <div className="min-w-0 basis-full sm:flex-1 sm:basis-auto">
@@ -144,7 +147,12 @@ function BugReportCard({
               <h3 className="break-words font-display text-base font-bold text-ink [overflow-wrap:anywhere] sm:text-lg">
                 {bug.title}
               </h3>
-              <p className="mt-1 text-xs text-ink-muted">
+              <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-ink-muted">
+                {isFeedback ? (
+                  <span className="rounded-full bg-profile-tint px-2 py-1 font-semibold text-profile">
+                    Feedback
+                  </span>
+                ) : null}
                 Filed {formatFiledAt(bug.createdAt)}
               </p>
             </div>
@@ -152,7 +160,7 @@ function BugReportCard({
               <button
                 type="button"
                 onClick={() => void copyDetails()}
-                title="Copy bug details without the local log"
+                title={isFeedback ? "Copy feedback details" : "Copy bug details without the local log"}
                 className="inline-flex min-h-11 w-full items-center justify-center gap-2 rounded-full border border-line px-3 text-sm font-semibold text-ink transition-colors hover:bg-surface-2 sm:w-auto"
               >
                 {detailsCopied ? (
@@ -191,15 +199,19 @@ function BugReportCard({
             </p>
           ) : null}
 
-          <dl className="mt-4 grid gap-x-6 gap-y-3 border-y border-line py-4 text-sm sm:grid-cols-3">
-            <div>
-              <dt className="text-xs font-semibold uppercase text-ink-faint">
-                Screen
-              </dt>
-              <dd className="mt-1 break-words text-ink [overflow-wrap:anywhere]">
-                {bug.screen || "Not provided"}
-              </dd>
-            </div>
+          <dl className={`mt-4 grid gap-x-6 gap-y-3 border-y border-line py-4 text-sm ${
+            isFeedback ? "sm:grid-cols-2" : "sm:grid-cols-3"
+          }`}>
+            {!isFeedback ? (
+              <div>
+                <dt className="text-xs font-semibold uppercase text-ink-faint">
+                  Screen
+                </dt>
+                <dd className="mt-1 break-words text-ink [overflow-wrap:anywhere]">
+                  {bug.screen || "Not provided"}
+                </dd>
+              </div>
+            ) : null}
             <div>
               <dt className="text-xs font-semibold uppercase text-ink-faint">
                 Reporter
@@ -227,7 +239,7 @@ function BugReportCard({
             </p>
           </div>
 
-          <div className="mt-4 border-t border-line pt-4">
+          <div hidden={isFeedback} className="mt-4 border-t border-line pt-4">
             <div className="flex flex-wrap items-center gap-2">
               <button
                 type="button"
@@ -318,7 +330,7 @@ export default function BugHouse() {
       } catch (requestError) {
         if (requestGate.current.isCurrent(requestId)) {
           setError(
-            (requestError as Error)?.message ?? "Could not load bug reports.",
+            (requestError as Error)?.message ?? "Could not load reports.",
           );
         }
         return null;
@@ -375,7 +387,7 @@ export default function BugHouse() {
       }
     } catch (requestError) {
       setError(
-        (requestError as Error)?.message ?? "Could not update the bug report.",
+        (requestError as Error)?.message ?? "Could not update the report.",
       );
     } finally {
       setBusyId(null);
@@ -400,7 +412,7 @@ export default function BugHouse() {
     } catch (requestError) {
       setError(
         (requestError as Error)?.message ??
-          "Could not delete resolved bug reports.",
+          "Could not delete resolved reports.",
       );
     } finally {
       setDeleting(false);
@@ -434,8 +446,7 @@ export default function BugHouse() {
         <div className="min-w-0 flex-1">
           <h2 id="bug-reports-heading" className="font-display text-lg font-bold text-ink">Reports</h2>
           <p className="mt-1 text-sm text-ink-muted">
-            Reports sent from the mobile app, including the selected screen and
-            sanitized local log.
+            Bug reports, feedback and feature requests from the mobile app.
           </p>
         </div>
         <div className="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-start">
@@ -443,10 +454,10 @@ export default function BugHouse() {
             type="button"
             onClick={() => void load()}
             disabled={loading}
-            title="Refresh bug reports"
+            title="Refresh reports"
             className="inline-flex h-11 w-11 items-center justify-center rounded-full border border-line text-ink-muted transition-colors hover:bg-surface-2 hover:text-ink disabled:cursor-wait disabled:opacity-60"
           >
-            <span className="sr-only">Refresh bug reports</span>
+            <span className="sr-only">Refresh reports</span>
             <RefreshCw
               className={`h-4 w-4 ${loading ? "animate-spin" : ""}`}
               aria-hidden="true"
@@ -467,7 +478,7 @@ export default function BugHouse() {
       <div
         className="flex flex-wrap items-center gap-2"
         role="group"
-        aria-label="Bug report filter"
+        aria-label="Report filter"
       >
         {FILTERS.map((option) => {
           const count =
@@ -513,7 +524,7 @@ export default function BugHouse() {
 
       {loading && !result ? (
         <div className="flex min-h-48 items-center justify-center text-sm text-ink-muted">
-          Loading bug reports…
+          Loading reports…
         </div>
       ) : bugs.length === 0 ? (
         <div className="flex min-h-48 flex-col items-center justify-center border-y border-line px-6 text-center">
@@ -522,7 +533,7 @@ export default function BugHouse() {
             No {filter} reports
           </p>
           <p className="mt-1 text-sm text-ink-muted">
-            Bug reports will appear here after they are filed.
+            Bug reports and feedback will appear here after they are sent.
           </p>
         </div>
       ) : (

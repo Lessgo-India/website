@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import type { AdminBugSummary } from "../web/lib/adminApi";
 import type {
   AdminFlightInput,
   AdminFlightsView,
@@ -16,6 +17,7 @@ interface AdminMockState {
   expiresAt: number;
   sessionDelayMs: number;
   activeSessions: Array<Record<string, unknown>>;
+  bug: AdminBugSummary;
   userReport: UserReportMock;
   campaignState: string;
   requestCounts: Record<string, number>;
@@ -66,6 +68,7 @@ async function mockAdminApi(page: Page): Promise<void> {
         current: false,
       },
     ],
+    bug: bugSummary(),
     userReport: userReport(),
     campaignState: "completed",
     requestCounts: {},
@@ -168,7 +171,7 @@ async function mockAdminApi(page: Page): Promise<void> {
     }
     if (path.endsWith("/gateway/bugs")) {
       return respond(route, {
-        items: [bugSummary()],
+        items: [state.bug],
         page: 1,
         pageSize: 20,
         total: 1,
@@ -452,6 +455,24 @@ test("copies bug details without requesting or including the log", async ({
   );
   expect(copied).not.toContain("sanitized log line");
   expect(mockStates.get(page)!.requestCounts[detailPath] ?? 0).toBe(0);
+});
+
+test("tags feedback without showing bug diagnostics", async ({ page }) => {
+  mockStates.get(page)!.bug = {
+    ...bugSummary(),
+    kind: "feedback",
+    title: "Recurring events",
+    description: "Repeat game night every Friday.",
+    screen: null,
+    hasLogs: false,
+    logCharacters: 0,
+  };
+  await page.goto("/admin/bugs");
+  const card = page.locator(`#bug-${bugId}`);
+  await expect(card.getByText("Feedback", { exact: true })).toBeVisible();
+  await expect(card.getByRole("heading", { name: "Recurring events" })).toBeVisible();
+  await expect(card.getByText("Screen", { exact: true })).toBeHidden();
+  await expect(card.getByRole("button", { name: /Show local log/ })).toBeHidden();
 });
 
 test("reviews a user report with an internal audit note", async ({ page }) => {

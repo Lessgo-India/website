@@ -40,6 +40,22 @@ test("formats copyable bug details without logs", () => {
   assert.doesNotMatch(copied, /sanitized log line|logs?:/i);
 });
 
+test("copies feedback as feedback without bug diagnostics", () => {
+  const copied = formatBugDetailsForClipboard(
+    {
+      id: "feedback-1",
+      kind: "feedback",
+      title: "Recurring events",
+      description: "Repeat game night every Friday.",
+    },
+    "12 Sep 2026, 3:30 pm",
+  );
+
+  assert.match(copied, /^Feedback details\nTitle: Recurring events\n/);
+  assert.match(copied, /Feedback ID: feedback-1/);
+  assert.doesNotMatch(copied, /Bug|Screen:|logs?:/i);
+});
+
 test("reloads the latest selected view after a deferred mutation", () => {
   const original = { filter: "open", page: 3 };
   const latest = { filter: "resolved", page: 1 };

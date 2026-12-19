@@ -277,7 +277,7 @@ export default function AdminSettings() {
                     }
                   />
                   <ToggleRow
-                    label="New bug reports"
+                    label="New bug reports and feedback"
                     checked={capabilities!.preferences.bugs}
                     disabled={!capabilities!.preferences.enabled}
                     onChange={(value) => void changePreference("bugs", value)}
