@@ -138,7 +138,7 @@ export function isAllowedAdminRead(segments, params) {
       );
     }
     if (resource === "partners") return hasOnlyParams(params, new Set());
-    if (resource === "flights") return hasOnlyParams(params, new Set());
+    if (resource === "flights" || resource === "themes") return hasOnlyParams(params, new Set());
     return false;
   }
 
@@ -230,6 +230,7 @@ export function isAllowedAdminRead(segments, params) {
 }
 
 export function isAllowedAdminPost(segments) {
+  if (isAdminThemeUpload(segments)) return true;
   if (
     segments[0] === "partners" ||
     segments[0] === "partner-applications" ||
@@ -257,6 +258,10 @@ export function isAllowedAdminPost(segments) {
     OBJECT_ID.test(segments[2]) &&
     ["cancel", "retry-failures"].includes(segments[3])
   );
+}
+
+export function isAdminThemeUpload(segments) {
+  return segments.length === 2 && segments[0] === "themes" && segments[1] === "assets";
 }
 
 export function isAdminPartnerLogoUpload(segments) {
@@ -570,6 +575,7 @@ export function isAllowedAdminPatch(segments) {
  *   flight-rings                    flight-rings (Devs and Team members)
  */
 function adminPutKind(segments) {
+  if (segments.length === 1 && segments[0] === "themes") return "themes";
   if (
     segments.length === 4 &&
     segments[0] === "partners" &&
@@ -613,6 +619,20 @@ export function isValidAdminPutBody(segments, body) {
     );
   }
   if (kind === "flight") return validFlightInput(body);
+  if (kind === "themes") {
+    return exactKeys(body, ["etag", "catalog"]) && validString(body.etag, 1, 256) &&
+      isPlainObject(body.catalog) && exactKeys(body.catalog, ["schemaVersion", "campaigns"]) &&
+      body.catalog.schemaVersion === 1 && Array.isArray(body.catalog.campaigns) &&
+      body.catalog.campaigns.every((item) =>
+        isPlainObject(item) &&
+        exactKeys(item, ["id", "name", "revision", "enabled", "countries", "startsAt", "endsAt", "pack"]) &&
+        validString(item.id, 1, 64) && validString(item.name, 1, 80) &&
+        typeof item.enabled === "boolean" && Number.isSafeInteger(item.revision) &&
+        Number.isSafeInteger(item.startsAt) && Number.isSafeInteger(item.endsAt) &&
+        (item.countries === "worldwide" || Array.isArray(item.countries)) &&
+        isPlainObject(item.pack) && exactKeys(item.pack, ["motif", "light", "dark", "assets"]),
+      );
+  }
   if (kind === "flight-rings") return validFlightRingsInput(body);
   return false;
 }

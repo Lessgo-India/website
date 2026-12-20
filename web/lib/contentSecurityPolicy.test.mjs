@@ -42,6 +42,12 @@ test('Admin → Partners shows campaign creatives from any https host, like the 
   }
 });
 
+test('only the theme editor additionally allows the Lessgo artwork origin', () => {
+  assert.equal(directives('/admin/themes').get('img-src'), `'self' data: blob: ${ASSET_BUCKET} https://lessgo.blob.core.windows.net`);
+  assert.equal(sameContentSecurityPolicy('/admin/flights', '/admin/themes'), false);
+  assert.equal(directives('/admin/themes').get('connect-src'), "'self'");
+});
+
 test('the rest of the admin console only loads images from the asset bucket', () => {
   for (const pathname of [...ADMIN_PAGES, '/admin/partners-archive', '/adminpartners']) {
     assert.equal(directives(pathname).get('img-src'), `'self' data: blob: ${ASSET_BUCKET}`, pathname);

@@ -588,6 +588,37 @@ records the admin (`x-admin-user`) with each change. Flights has no dummy
 mode. `npm run test:admin-policy` covers the allowlist and the page's rules
 ([`web/lib/adminFlightsView.ts`](web/lib/adminFlightsView.ts)).
 
+## Admin → Themes
+
+1. Open `/admin/themes` and check the environment badge. Choose **New campaign**
+   or **Copy**. The editor keeps unsaved changes in the browser only.
+2. Name the campaign, choose **Worldwide** or add account countries, and set
+   the UTC start and exclusive end. Local equivalents are shown for reference.
+   A country campaign wins over a simultaneous worldwide campaign. Two enabled
+   schedules sharing a country (or two worldwide schedules) cannot overlap.
+3. Edit Day and Night separately. Each tab inherits its usual palette until
+   customized. Check the contrast warnings and both platform previews. The
+   motif decorates the existing in-app mark and Home; Android uses only the
+   included motifs. Optional iOS header, About and Home artwork must be static
+   public PNGs up to 512 KiB and 1024 × 1024 each. This does not change the
+   device launcher, fonts or app controls.
+4. **Publish campaign** uploads changed art and saves the schedule. Production
+   requires confirmation. A concurrent edit reloads the published schedule;
+   review it before keeping your draft. A failed publish leaves the previous
+   schedule in force. Remove expired or disabled entries to free catalog space.
+5. Separately, set the `custom_theme` flight's minimum app version and audience
+   in `/admin/flights`. Start with Devs, then Team, Beta and a small percentage
+   of Everyone. Check an account with its mobile platform and version. The app
+   discovers the switch at sign-in or on a stale foreground refresh; enabled
+   apps also refresh while open and at schedule boundaries.
+
+Edit a campaign, uncheck **Enabled** and publish to allow the next eligible
+theme. Turn off `custom_theme` to restore the standard app for everyone on
+refresh. Offline branding expires within five minutes, or sooner at a schedule
+boundary. To restore an older look, republish just that campaign. The admin
+proxy allows only GET/PUT `themes` and POST `themes/assets`; the gateway owns
+the shared Firebase version and ETag. No storage credentials are sent to the editor.
+
 ## 📂 Project structure
 
 ```

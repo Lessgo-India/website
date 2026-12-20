@@ -11,6 +11,7 @@ import {
   Gauge,
   Handshake,
   LogOut,
+  Palette,
   RefreshCw,
   Settings,
   ShieldAlert,
@@ -40,6 +41,7 @@ const NAVIGATION: readonly AdminNavItem[] = [
   // Partner onboarding ships with the partner portal (web/lib/partner/config.ts).
   ...(PARTNER_PORTAL_CONFIG.enabled ? [{ href: '/admin/partners', label: 'Partners', icon: Handshake }] : []),
   { href: '/admin/flights', label: 'Flights', icon: Flag },
+  { href: '/admin/themes', label: 'Themes', icon: Palette },
   { href: '/admin/settings', label: 'Settings', icon: Settings },
 ];
 
@@ -47,6 +49,7 @@ const NAVIGATION: readonly AdminNavItem[] = [
 const BOTTOM_NAV_COLUMNS: Record<number, string> = {
   6: 'grid-cols-6',
   7: 'grid-cols-7',
+  8: 'grid-cols-8',
 };
 
 export default function AdminShell({ children }: { children: ReactNode }) {
