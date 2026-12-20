@@ -354,6 +354,42 @@ for (const viewport of [
   });
 }
 
+test("Themes stays reachable in a short sidebar and readable on a narrow phone", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 360 });
+  await page.goto("/admin/flights");
+  const themes = page.getByRole("link", { name: "Themes", exact: true });
+  await themes.scrollIntoViewIfNeeded();
+  await expect(themes).toBeInViewport({ ratio: 1 });
+  await themes.click();
+  await expect(page.getByRole("heading", { name: "Themes" })).toBeVisible();
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect(themes).toHaveAttribute("aria-current", "page");
+  await expect(themes).toBeInViewport({ ratio: 1 });
+  expect(await themes.locator("span").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test("the theme preview is beside the editor on a laptop and one tap away on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 768 });
+  await page.goto("/admin/themes");
+  await page.getByRole("button", { name: "New campaign" }).click();
+  const name = page.getByLabel("Campaign name");
+  await name.fill("Winter");
+  const preview = page.getByLabel("Day preview");
+  await expect(preview).toBeInViewport({ ratio: 1 });
+  const field = await name.boundingBox();
+  expect((await preview.boundingBox())!.x).toBeGreaterThan(field!.x + field!.width);
+
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.getByRole("link", { name: "Jump to preview" }).click();
+  await expect(preview).toBeInViewport({ ratio: 1 });
+  await expect(name).toHaveValue("Winter");
+  const discard = page.getByRole("button", { name: "Discard draft" });
+  await discard.scrollIntoViewIfNeeded();
+  await expect(discard).toBeInViewport();
+  await discard.click({ trial: true });
+});
+
 test("seasonal themes preview, preserve drafts, and require explicit publication", async ({ page }) => {
   const state = mockStates.get(page)!;
   await page.setViewportSize({ width: 390, height: 844 });

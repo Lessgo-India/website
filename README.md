@@ -590,8 +590,11 @@ mode. `npm run test:admin-policy` covers the allowlist and the page's rules
 
 ## Admin → Themes
 
-1. Open `/admin/themes` and check the environment badge. Choose **New campaign**
-   or **Copy**. The editor keeps unsaved changes in the browser only.
+1. Choose **Themes** between **Flights** and **Settings** in the admin sidebar
+   (bottom navigation on smaller screens), or open `/admin/themes` directly.
+   Check the environment badge, then choose **New campaign**, **Edit** or **Copy**.
+   The preview appears beside the editor on tablets and desktops. On phones,
+   use **Jump to preview**. Unsaved changes stay in the browser only.
 2. Name the campaign, choose **Worldwide** or add account countries, and set
    the UTC start and exclusive end. Local equivalents are shown for reference.
    A country campaign wins over a simultaneous worldwide campaign. Two enabled
