@@ -38,12 +38,14 @@ import {
   MOTIFS,
   newCampaign,
   readablePack,
+  screenShades,
   SLOT_NAMES,
   SLOTS,
   tabContrast,
 } from '@web/lib/adminThemesView';
 import { COUNTRY_OPTIONS } from '@web/lib/countries';
 import { newIdempotencyKey } from '@web/lib/partner/idempotency';
+import { ColorFiles, ShadeEditor } from './ThemeColorControls';
 
 const APPEARANCE = { light: 'Day', dark: 'Night' };
 const ACCENT_LABELS = { accent: 'Fill', accent2: 'Secondary', accentText: 'Text', onAccent: 'On fill' };
@@ -64,6 +66,8 @@ export default function AdminThemes() {
   const view = query.data;
   const [draft, setDraft] = useState<Campaign | null>(null);
   const [art, setArt] = useState<LocalArt>({});
+  const [domain, setDomain] = useState<Domain>('home');
+  const [readingColors, setReadingColors] = useState(false);
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [confirm, setConfirm] = useState<'publish' | 'remove' | null>(null);
@@ -85,12 +89,13 @@ export default function AdminThemes() {
   const current = campaigns.find((item) => item.id === draft?.id);
   const prepared = draft && { ...draft, pack: readablePack(draft.pack) };
   const problem = prepared && campaignError(prepared, campaigns);
-  const locked = busy || query.loading || !view?.writable;
+  const locked = busy || readingColors || query.loading || !view?.writable;
 
   function edit(item: Campaign | null) {
     urls.current.forEach((url) => URL.revokeObjectURL(url));
     urls.current.clear();
     setDraft(item);
+    setDomain('home');
     setArt({});
     setFeedback(null);
     setConflict(false);
@@ -380,6 +385,9 @@ export default function AdminThemes() {
                 <PaletteEditor
                   pack={draft.pack}
                   prepared={prepared.pack}
+                  domain={domain}
+                  onDomain={setDomain}
+                  onReading={setReadingColors}
                   onChange={(pack) => setDraft({ ...draft, pack })}
                 />
                 <section className={`${adminCard} space-y-3 p-4`}>
@@ -459,6 +467,8 @@ export default function AdminThemes() {
                   <Preview
                     key={mode}
                     mode={mode}
+                    domain={domain}
+                    onDomain={setDomain}
                     pack={prepared.pack}
                     source={(slot) => {
                       if (platform === 'Android') return undefined;
@@ -500,7 +510,12 @@ export default function AdminThemes() {
                   <button className={adminPrimaryButton} disabled={locked || conflict || !!problem}>
                     {busy ? 'Publishing...' : 'Publish campaign'}
                   </button>
-                  <button type="button" className={adminSecondaryButton} disabled={busy} onClick={() => edit(null)}>
+                  <button
+                    type="button"
+                    className={adminSecondaryButton}
+                    disabled={busy || readingColors}
+                    onClick={() => edit(null)}
+                  >
                     Discard draft
                   </button>
                   {current && (!current.enabled || current.endsAt <= now) && (
@@ -534,18 +549,35 @@ export default function AdminThemes() {
   );
 }
 
-function PaletteEditor({ pack, prepared, onChange }: { pack: Pack; prepared: Pack; onChange: (pack: Pack) => void }) {
+function PaletteEditor({
+  pack,
+  prepared,
+  domain,
+  onDomain,
+  onReading,
+  onChange,
+}: {
+  pack: Pack;
+  prepared: Pack;
+  domain: Domain;
+  onDomain: (domain: Domain) => void;
+  onReading: (reading: boolean) => void;
+  onChange: (pack: Pack) => void;
+}) {
   const [mode, setMode] = useState<Mode>('light');
-  const [domain, setDomain] = useState<Domain>('home');
   const colors = pack[mode];
   const accent = colors.accents[domain];
   const effective = prepared[mode].accents[domain];
-  const ratios = effective && tabContrast(mode, domain, effective);
+  const ratios = effective && tabContrast(mode, domain, effective, colors.shades?.[domain]);
   function setAccent(value?: Accent) {
     const accents = { ...colors.accents };
+    const shades = { ...colors.shades };
     if (value) accents[domain] = value;
-    else delete accents[domain];
-    onChange({ ...pack, [mode]: { ...colors, accents } });
+    else {
+      delete accents[domain];
+      delete shades[domain];
+    }
+    onChange({ ...pack, [mode]: { brand: colors.brand, accents, ...(Object.keys(shades).length > 0 && { shades }) } });
   }
   return (
     <section className={`${adminCard} space-y-4 p-4`}>
@@ -563,6 +595,7 @@ function PaletteEditor({ pack, prepared, onChange }: { pack: Pack; prepared: Pac
           </button>
         ))}
       </div>
+      <ColorFiles pack={pack} prepared={prepared} onChange={onChange} onReading={onReading} />
       <div className="flex flex-wrap items-center gap-3 text-sm">
         Brand gradient
         {colors.brand.map((value, index) => (
@@ -583,7 +616,7 @@ function PaletteEditor({ pack, prepared, onChange }: { pack: Pack; prepared: Pac
         className={adminInput}
         aria-label="Tab"
         value={domain}
-        onChange={(event) => setDomain(event.target.value as Domain)}
+        onChange={(event) => onDomain(event.target.value as Domain)}
       >
         {DOMAINS.map((key) => (
           <option value={key} key={key}>
@@ -618,21 +651,41 @@ function PaletteEditor({ pack, prepared, onChange }: { pack: Pack; prepared: Pac
               {ratios.onAccent.toFixed(2)}:1)
             </span>
           </p>
+          <ShadeEditor
+            shades={screenShades(colors, mode, domain)}
+            effective={screenShades(prepared[mode], mode, domain)}
+            onChange={(shade) =>
+              onChange({ ...pack, [mode]: { ...colors, shades: { ...colors.shades, [domain]: shade } } })
+            }
+          />
         </div>
       )}
     </section>
   );
 }
 
-function Preview({ mode, pack, source }: { mode: Mode; pack: Pack; source: (slot: Slot) => string | undefined }) {
+function Preview({
+  mode,
+  domain,
+  onDomain,
+  pack,
+  source,
+}: {
+  mode: Mode;
+  domain: Domain;
+  onDomain: (domain: Domain) => void;
+  pack: Pack;
+  source: (slot: Slot) => string | undefined;
+}) {
   const colors = pack[mode];
-  const day = mode === 'light';
+  const shade = screenShades(colors, mode, domain);
+  const selected = colors.accents[domain] ?? BASE[mode][domain];
   const symbol = MOTIFS[pack.motif];
   return (
     <section
       aria-label={`${APPEARANCE[mode]} preview`}
       className="space-y-3 rounded-lg border border-line p-4"
-      style={{ color: day ? '#1C1B18' : '#FAF8F2', background: day ? '#F7F6F2' : '#141310' }}
+      style={{ color: shade.ink, background: shade.bg, borderColor: shade.faint }}
     >
       <div className="flex items-center gap-2">
         <Image
@@ -665,15 +718,41 @@ function Preview({ mode, pack, source }: { mode: Mode; pack: Pack; source: (slot
         {DOMAINS.map((key) => {
           const group = colors.accents[key] ?? BASE[mode][key];
           return (
-            <span
+            <button
+              type="button"
               key={key}
-              className="rounded-full px-2 py-1 text-xs font-semibold capitalize"
+              aria-pressed={domain === key}
+              onClick={() => onDomain(key)}
+              className="rounded-full px-2 py-1 text-xs font-semibold capitalize aria-pressed:outline aria-pressed:outline-1 aria-pressed:outline-offset-1"
               style={{ color: group.onAccent, background: group.accent }}
             >
               {key}
-            </span>
+            </button>
           );
         })}
+      </div>
+      <div
+        className="rounded-md border p-3 text-sm"
+        style={{
+          background: `linear-gradient(110deg, ${shade.grad.join(',')})`,
+          borderColor: shade.faint,
+          boxShadow: `0 4px 16px ${shade.glow}`,
+        }}
+      >
+        <strong className="capitalize" style={{ color: selected.accentText }}>
+          {domain}
+        </strong>
+        <p style={{ color: shade.muted }}>Muted text</p>
+        <div className="mt-2 flex gap-1" aria-label="Screen shade samples">
+          {(['bg2', 'surface', 'surface2', 'overlay', 'glass', 'chipGlow'] as const).map((key) => (
+            <span
+              key={key}
+              title={`${key}: ${shade[key]}`}
+              className="h-4 flex-1 rounded border"
+              style={{ backgroundColor: shade[key], borderColor: key === 'glass' ? shade.glassBorder : shade.faint }}
+            />
+          ))}
+        </div>
       </div>
       <div className="flex items-center gap-2">
         <span

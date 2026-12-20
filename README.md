@@ -625,6 +625,40 @@ boundary. To restore an older look, republish just that campaign. The admin
 proxy allows only GET/PUT `themes` and POST `themes/assets`; the gateway owns
 the shared Firebase version and ETag. No storage credentials are sent to the editor.
 
+### Reuse colors as JSON
+
+In **New campaign**, **Edit** or **Copy**, open **Colors**. **Download JSON**
+exports the complete current palette, including inherited values, before you
+publish. For a blank template use a new campaign. Pick a tab, enable **Customize
+tab accents** and expand **Screen shades** to edit individual colors and opacity.
+Selecting a tab in either preview changes both previews. Turning off customization
+restores that tab's defaults for the selected appearance.
+
+**Import JSON** reads one UTF-8 `.json` file (maximum 32 KiB) in the browser.
+It replaces only the draft's colors after checking the whole file. Invalid
+files leave the previous draft intact. Names, schedule, countries, motif, images,
+and the flight do not travel with the file. Review the adjusted colors and use
+**Publish campaign** to save. The full published catalog is limited to 32,000
+bytes; remove expired campaigns when needed.
+
+The file has `schemaVersion: 1`, `light` (Day) and `dark` (Night). Each appearance
+has a three-color `brand` array and a `screens` object. Include **all five**
+palettes: `home` (Events), `groups`, `split` (Balances), `updates` (Vibes) and
+`profile`. Related screens and sheets inherit these palettes; this is not a
+list of navigation routes. Each palette has these required fields:
+
+| Fields | Value |
+| --- | --- |
+| `accent`, `accent2`, `accentText`, `onAccent` | Fill, secondary, accent text, and label on fill, each `#RRGGBB` |
+| `bg`, `bg2`, `surface`, `surface2`, `ink`, `muted` | Backgrounds, cards and text, each `#RRGGBB` |
+| `grad` | Two `#RRGGBB` hero stops, separate from the three brand stops |
+| `faint`, `overlay`, `glass`, `glassBorder`, `glow`, `chipGlow` | `#RRGGBBAA`, where `00` is transparent and `FF` opaque |
+
+Text colors are adjusted to at least 4.5:1 against their surfaces. Keep Day
+surfaces light and Night surfaces dark to preserve the fixed money and status
+colors. Fonts, layout, image-backed scrims, executable code and URLs are not
+configurable. An older mobile build may show only the accents and brand gradient.
+
 ## 📂 Project structure
 
 ```

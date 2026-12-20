@@ -6,7 +6,26 @@ export type Mode = 'light' | 'dark';
 export type Slot = 'headerLogo' | 'aboutMark' | 'homeArt';
 export type Motif = 'none' | 'stars' | 'hearts' | 'lights' | 'moon' | 'snow' | 'confetti';
 export type Accent = { accent: string; accent2: string; accentText: string; onAccent: string };
-export type Colors = { brand: [string, string, string]; accents: Partial<Record<Domain, Accent>> };
+export type ScreenShades = {
+  bg: string;
+  bg2: string;
+  surface: string;
+  surface2: string;
+  ink: string;
+  muted: string;
+  grad: [string, string];
+  faint: string;
+  overlay: string;
+  glass: string;
+  glassBorder: string;
+  glow: string;
+  chipGlow: string;
+};
+export type Colors = {
+  brand: [string, string, string];
+  accents: Partial<Record<Domain, Accent>>;
+  shades?: Partial<Record<Domain, ScreenShades>>;
+};
 export type ThemeAsset = { key: string; sha256: string; width: number; height: number; bytes: number };
 export type Pack = Record<Mode, Colors> & {
   motif: Motif;
@@ -39,9 +58,13 @@ export function getAdminThemes() {
 }
 
 export function publishAdminThemes(etag: string, campaigns: Campaign[]) {
+  const catalog = { schemaVersion: 1, campaigns };
+  if (new TextEncoder().encode(JSON.stringify(catalog)).byteLength > 32_000) {
+    throw new Error('The theme catalog is full. Remove expired campaigns before publishing.');
+  }
   return adminRequest<ThemesView>('/gateway/themes', {
     method: 'PUT',
-    body: { etag, catalog: { schemaVersion: 1, campaigns } },
+    body: { etag, catalog },
   });
 }
 
