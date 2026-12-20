@@ -1,0 +1,663 @@
+'use client';
+
+import Image from 'next/image';
+import { Copy, Pencil, Plus, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import AdminConfirmDialog from '@ui/admin/AdminConfirmDialog';
+import { EnvironmentBadge, FeedbackText, regionName, type CardFeedback } from '@ui/admin/flights/flightsUi';
+import {
+  adminCard,
+  adminHint,
+  adminInput,
+  adminLabel,
+  adminPrimaryButton,
+  adminSecondaryButton,
+  adminSmallButton,
+} from '@ui/admin/partners/partnerAdminUi';
+import { usePartnerQuery } from '@ui/partner/usePartnerQuery';
+import { ApiError } from '@web/lib/api';
+import { describeRollout } from '@web/lib/adminFlightsView';
+import {
+  getAdminThemes,
+  publishAdminThemes,
+  uploadThemeAsset,
+  type Accent,
+  type Campaign,
+  type Colors,
+  type Domain,
+  type Mode,
+  type Motif,
+  type Pack,
+  type Slot,
+} from '@web/lib/adminThemesApi';
+import { BASE, campaignError, DOMAINS, MODES, MOTIFS, newCampaign, SLOT_NAMES, SLOTS } from '@web/lib/adminThemesView';
+import { COUNTRY_OPTIONS } from '@web/lib/countries';
+import { newIdempotencyKey } from '@web/lib/partner/idempotency';
+
+const APPEARANCE = { light: 'Day', dark: 'Night' };
+const ACCENT_LABELS = { accent: 'Fill', accent2: 'Secondary', accentText: 'Text', onAccent: 'On fill' };
+type LocalArt = Partial<Record<Slot, { file: File; url: string }>>;
+
+function utc(time: number) {
+  return time ? new Date(time).toISOString().slice(0, 16) : '';
+}
+
+function campaignStatus(item: Campaign, now: number) {
+  if (!item.enabled) return 'Disabled';
+  if (now < item.startsAt) return 'Scheduled';
+  return now < item.endsAt ? 'Active' : 'Expired';
+}
+
+export default function AdminThemes() {
+  const query = usePartnerQuery(getAdminThemes, 'admin-themes');
+  const view = query.data;
+  const [draft, setDraft] = useState<Campaign | null>(null);
+  const [art, setArt] = useState<LocalArt>({});
+  const [busy, setBusy] = useState(false);
+  const [conflict, setConflict] = useState(false);
+  const [confirm, setConfirm] = useState<'publish' | 'remove' | null>(null);
+  const [feedback, setFeedback] = useState<CardFeedback | null>(null);
+  const [now, setNow] = useState(Date.now);
+  const [platform, setPlatform] = useState<'iOS' | 'Android'>('iOS');
+  const urls = useRef(new Set<string>());
+  const cancelConfirmation = useCallback(() => setConfirm(null), []);
+  useEffect(() => {
+    const previews = urls.current;
+    const timer = window.setInterval(() => setNow(Date.now()), 30000);
+    return () => {
+      clearInterval(timer);
+      previews.forEach((url) => URL.revokeObjectURL(url));
+    };
+  }, []);
+
+  const campaigns = view?.catalog.campaigns ?? [];
+  const current = campaigns.find((item) => item.id === draft?.id);
+  const problem = draft ? campaignError(draft, campaigns) : null;
+  const locked = busy || query.loading || !view?.writable;
+
+  function edit(item: Campaign | null) {
+    urls.current.forEach((url) => URL.revokeObjectURL(url));
+    urls.current.clear();
+    setDraft(item);
+    setArt({});
+    setFeedback(null);
+    setConflict(false);
+  }
+
+  function changeArt(slot: Slot, file: File | null) {
+    if (!draft) return;
+    if (file && (file.type !== 'image/png' || !file.size || file.size > 512 * 1024)) {
+      setFeedback({ tone: 'error', text: 'Choose a PNG up to 512 KiB.' });
+      return;
+    }
+    const next = { ...art };
+    const prior = next[slot];
+    if (prior) {
+      URL.revokeObjectURL(prior.url);
+      urls.current.delete(prior.url);
+      delete next[slot];
+    }
+    if (file) {
+      const url = URL.createObjectURL(file);
+      urls.current.add(url);
+      next[slot] = { file, url };
+    } else {
+      const assets = { ...draft.pack.assets };
+      delete assets[slot];
+      setDraft({ ...draft, pack: { ...draft.pack, assets } });
+    }
+    setArt(next);
+    setFeedback(null);
+  }
+
+  async function save(remove: boolean) {
+    if (!draft || !view || locked || conflict || (!remove && problem)) return;
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const next = campaigns.filter((item) => item.id !== draft.id);
+      if (!remove) {
+        const assets = { ...draft.pack.assets };
+        for (const slot of SLOTS) {
+          const local = art[slot];
+          if (local) assets[slot] = await uploadThemeAsset(local.file);
+        }
+        next.push({ ...draft, name: draft.name.trim(), pack: { ...draft.pack, assets } });
+      }
+      const saved = await publishAdminThemes(view.etag, next);
+      query.setData(() => saved);
+      edit(null);
+      setNow(Date.now());
+      setFeedback({
+        tone: 'ok',
+        text: `${remove ? 'Removed' : 'Published'} ${draft.name} on ${saved.environment}. The flight is unchanged.`,
+      });
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 409) {
+        setConflict(true);
+        query.reload();
+      } else {
+        setFeedback({ tone: 'error', text: error instanceof Error ? error.message : 'Could not publish themes.' });
+      }
+    } finally {
+      setBusy(false);
+      setConfirm(null);
+    }
+  }
+
+  return (
+    <div className="mx-auto max-w-6xl space-y-5 px-4 py-6 sm:px-6 lg:px-8">
+      <header className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <p className="text-xs font-bold uppercase tracking-wide text-gold">Releases</p>
+          <h1 className="mt-1 font-display text-2xl font-extrabold text-ink sm:text-3xl">Themes</h1>
+          <p className="mt-1 text-sm text-ink-muted">Schedule seasonal colors and artwork for signed-in accounts.</p>
+        </div>
+        {!draft && (
+          <div className="flex flex-wrap gap-2">
+            <button
+              className={adminSecondaryButton}
+              onClick={query.reload}
+              disabled={query.loading}
+              aria-label="Refresh themes"
+            >
+              <RefreshCw size={16} />
+            </button>
+            <button
+              className={adminPrimaryButton}
+              disabled={locked}
+              onClick={() => edit(newCampaign(newIdempotencyKey(), Date.now()))}
+            >
+              <Plus size={16} />
+              New campaign
+            </button>
+          </div>
+        )}
+      </header>
+      {query.error && (
+        <p role="alert" className="text-sm text-down">
+          {query.error}{' '}
+          <button className="underline" onClick={query.reload}>
+            Retry
+          </button>
+        </p>
+      )}
+      {query.loading && (
+        <p role="status" className="text-sm text-ink-muted">
+          Loading schedule...
+        </p>
+      )}
+      {view && (
+        <>
+          <div className={`${adminCard} flex flex-wrap items-center gap-3 p-4 text-sm`}>
+            <EnvironmentBadge environment={view.environment} />
+            <div className="min-w-0 flex-1">
+              <a href="/admin/flights" className="font-semibold text-profile underline">
+                custom_theme in Flights
+              </a>
+              <p className="mt-1 text-ink-muted">{describeRollout(view.flight, regionName)}</p>
+            </div>
+            <span className="break-all text-xs text-ink-muted">
+              {view.writable ? `Version ${view.templateVersion ?? 'not published'}` : 'Read-only: no template store'}
+            </span>
+          </div>
+          {!draft && !campaigns.length && (
+            <p className={`${adminCard} p-6 text-sm text-ink-muted`}>
+              No campaigns yet. The app uses standard Lessgo branding.
+            </p>
+          )}
+          {!draft &&
+            campaigns
+              .slice()
+              .sort((a, b) => a.startsAt - b.startsAt)
+              .map((item) => (
+                <article className={`${adminCard} flex flex-wrap items-center gap-4 p-4`} key={item.id}>
+                  <span
+                    className="grid h-12 w-12 place-items-center rounded-md text-2xl text-white"
+                    style={{ background: `linear-gradient(135deg,${item.pack.light.brand.join(',')})` }}
+                    aria-hidden
+                  >
+                    {MOTIFS[item.pack.motif] || 'L'}
+                  </span>
+                  <div className="min-w-0 flex-1 basis-52 break-words">
+                    <h2 className="font-bold text-ink">
+                      {item.name} <span className="text-xs font-normal text-ink-muted">v{item.revision}</span>
+                    </h2>
+                    <p className="text-sm text-ink-muted">
+                      {campaignStatus(item, now)} ·{' '}
+                      {item.countries === 'worldwide' ? 'Worldwide' : item.countries.join(', ')}
+                    </p>
+                    <p className={adminHint}>
+                      {utc(item.startsAt).replace('T', ' ')} to {utc(item.endsAt).replace('T', ' ')} UTC
+                    </p>
+                  </div>
+                  <div className="flex gap-2">
+                    <button
+                      className={adminSmallButton}
+                      disabled={locked}
+                      aria-label={`Edit ${item.name}`}
+                      onClick={() => edit(item)}
+                    >
+                      <Pencil size={14} />
+                      Edit
+                    </button>
+                    <button
+                      className={adminSmallButton}
+                      disabled={locked}
+                      aria-label={`Copy ${item.name}`}
+                      onClick={() =>
+                        edit({
+                          ...item,
+                          name: `${item.name.slice(0, 73)} (copy)`,
+                          id: newIdempotencyKey(),
+                          revision: 1,
+                        })
+                      }
+                    >
+                      <Copy size={14} />
+                      Copy
+                    </button>
+                  </div>
+                </article>
+              ))}
+          {draft && (
+            <form
+              className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (view.environment === 'production') setConfirm('publish');
+                else void save(false);
+              }}
+            >
+              <fieldset disabled={locked} className="min-w-0 space-y-5">
+                <section className={`${adminCard} space-y-4 p-4`}>
+                  <div className="flex items-center justify-between">
+                    <h2 className="font-bold text-ink">{current ? 'Edit campaign' : 'New campaign'}</h2>
+                    <label className="flex items-center gap-2 text-sm">
+                      <input
+                        type="checkbox"
+                        checked={draft.enabled}
+                        onChange={(event) => setDraft({ ...draft, enabled: event.target.checked })}
+                      />
+                      Enabled
+                    </label>
+                  </div>
+                  <label className={adminLabel}>
+                    Campaign name
+                    <input
+                      className={adminInput}
+                      maxLength={80}
+                      value={draft.name}
+                      placeholder="e.g. Diwali"
+                      onChange={(event) => setDraft({ ...draft, name: event.target.value })}
+                    />
+                  </label>
+                  <label className="flex items-center gap-2 text-sm">
+                    <input
+                      type="checkbox"
+                      checked={draft.countries === 'worldwide'}
+                      onChange={(event) => setDraft({ ...draft, countries: event.target.checked ? 'worldwide' : [] })}
+                    />
+                    Worldwide
+                  </label>
+                  {draft.countries !== 'worldwide' && (
+                    <div className="space-y-2">
+                      <select
+                        className={adminInput}
+                        aria-label="Add country"
+                        value=""
+                        onChange={(event) =>
+                          setDraft({ ...draft, countries: [...draft.countries, event.target.value] })
+                        }
+                      >
+                        <option value="" disabled>
+                          Add country
+                        </option>
+                        {COUNTRY_OPTIONS.map(({ code, name }) => (
+                          <option key={code} value={code} disabled={draft.countries.includes(code)}>
+                            {name} ({code})
+                          </option>
+                        ))}
+                      </select>
+                      <div className="flex flex-wrap gap-2">
+                        {draft.countries.map((code) => (
+                          <button
+                            key={code}
+                            type="button"
+                            className={adminSmallButton}
+                            aria-label={`Remove ${code}`}
+                            onClick={() =>
+                              setDraft({ ...draft, countries: [...draft.countries].filter((c) => c !== code) })
+                            }
+                          >
+                            {code} ×
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+                  <p className={adminHint}>
+                    Account country takes precedence over Worldwide. Unknown countries see Worldwide only.
+                  </p>
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    {(['startsAt', 'endsAt'] as const).map((field) => (
+                      <label key={field} className={`${adminLabel} min-w-0`}>
+                        {field === 'startsAt' ? 'Starts' : 'Ends'} (UTC)
+                        <input
+                          className={`${adminInput} min-w-0`}
+                          type="datetime-local"
+                          value={utc(draft[field])}
+                          onChange={(event) => setDraft({ ...draft, [field]: event.target.valueAsNumber || 0 })}
+                        />
+                        <span className={`${adminHint} block font-normal`}>
+                          {draft[field]
+                            ? new Date(draft[field]).toLocaleString(undefined, {
+                                dateStyle: 'medium',
+                                timeStyle: 'short',
+                              }) + ' local'
+                            : 'Required'}
+                        </span>
+                      </label>
+                    ))}
+                  </div>
+                </section>
+                <PaletteEditor pack={draft.pack} onChange={(pack) => setDraft({ ...draft, pack })} />
+                <section className={`${adminCard} space-y-3 p-4`}>
+                  <h2 className="font-bold text-ink">In-app art</h2>
+                  <label className={adminLabel}>
+                    Bundled motif
+                    <select
+                      className={adminInput}
+                      value={draft.pack.motif}
+                      onChange={(event) =>
+                        setDraft({ ...draft, pack: { ...draft.pack, motif: event.target.value as Motif } })
+                      }
+                    >
+                      {Object.entries(MOTIFS).map(([id, symbol]) => (
+                        <option key={id} value={id}>
+                          {symbol} {id}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <p className={adminHint}>
+                    Android uses the bundled motif. Optional public iOS overrides: static PNGs, up to 512 KiB and 1024 ×
+                    1024 each. No launcher changes.
+                  </p>
+                  {SLOTS.map((slot) => (
+                    <div key={slot} className="flex flex-wrap items-center justify-between gap-2">
+                      <label className={`${adminLabel} min-w-0`}>
+                        {SLOT_NAMES[slot]}
+                        <input
+                          type="file"
+                          disabled={!view.assetBaseUrl}
+                          accept="image/png"
+                          className="mt-1 block max-w-full text-xs font-normal"
+                          onChange={(event) => {
+                            const file = event.target.files?.[0];
+                            if (file) changeArt(slot, file);
+                            event.target.value = '';
+                          }}
+                        />
+                      </label>
+                      {(art[slot] || draft.pack.assets[slot]) && (
+                        <button
+                          type="button"
+                          className={`${adminSmallButton} max-w-full`}
+                          onClick={() => changeArt(slot, null)}
+                        >
+                          <span className="truncate">{art[slot]?.file.name ?? 'Saved'}</span> · Remove
+                        </button>
+                      )}
+                    </div>
+                  ))}
+                </section>
+              </fieldset>
+              <div className="min-w-0 space-y-4 self-start xl:sticky xl:top-6">
+                <div className="flex flex-wrap gap-2">
+                  {(['iOS', 'Android'] as const).map((os) => (
+                    <button
+                      type="button"
+                      key={os}
+                      aria-pressed={platform === os}
+                      className={`${adminSmallButton} aria-pressed:bg-profile-tint aria-pressed:text-profile`}
+                      onClick={() => setPlatform(os)}
+                    >
+                      {os}
+                    </button>
+                  ))}
+                </div>
+                <p className={adminHint}>
+                  {platform === 'Android' ? 'Bundled artwork only' : 'iOS artwork with bundled fallbacks'}
+                </p>
+                {MODES.map((mode) => (
+                  <Preview
+                    key={mode}
+                    mode={mode}
+                    pack={draft.pack}
+                    source={(slot) => {
+                      if (platform === 'Android') return undefined;
+                      const asset = draft.pack.assets[slot];
+                      return art[slot]?.url ?? (asset && view.assetBaseUrl ? view.assetBaseUrl + asset.key : undefined);
+                    }}
+                  />
+                ))}
+                {problem && (
+                  <p className="text-sm text-down" role="alert">
+                    {problem}
+                  </p>
+                )}
+                {conflict && (
+                  <div role="alert" className="space-y-2 rounded-md bg-warn-tint p-3 text-sm">
+                    <p>
+                      Someone published another version. Your draft was not saved. Review the latest schedule before
+                      replacing this campaign.
+                    </p>
+                    {campaigns.map((item) => (
+                      <p key={item.id} className="break-words">
+                        {item.name} v{item.revision} · {utc(item.startsAt)} to {utc(item.endsAt)} UTC
+                      </p>
+                    ))}
+                    <button
+                      type="button"
+                      className={adminSmallButton}
+                      disabled={locked || !!query.error}
+                      onClick={() => {
+                        setDraft({ ...draft, revision: current?.revision ?? 1 });
+                        setConflict(false);
+                      }}
+                    >
+                      Keep my draft
+                    </button>
+                  </div>
+                )}
+                <div className="flex flex-wrap gap-2">
+                  <button className={adminPrimaryButton} disabled={locked || conflict || !!problem}>
+                    {busy ? 'Publishing...' : 'Publish campaign'}
+                  </button>
+                  <button type="button" className={adminSecondaryButton} disabled={busy} onClick={() => edit(null)}>
+                    Discard draft
+                  </button>
+                  {current && (!current.enabled || current.endsAt <= now) && (
+                    <button
+                      type="button"
+                      className={adminSmallButton}
+                      disabled={locked || conflict}
+                      onClick={() => setConfirm('remove')}
+                    >
+                      Remove from schedule
+                    </button>
+                  )}
+                </div>
+              </div>
+            </form>
+          )}
+          <AdminConfirmDialog
+            open={!!confirm}
+            title={confirm === 'remove' ? 'Remove this campaign?' : 'Publish to production?'}
+            body={`${draft?.name} · ${view.environment}. ${confirm === 'remove' ? 'This removes it from the catalog.' : 'Eligible accounts will use the published schedule. The flight will not change.'}`}
+            busy={busy}
+            confirmLabel={confirm === 'remove' ? 'Remove' : 'Publish'}
+            destructive={confirm === 'remove'}
+            onCancel={cancelConfirmation}
+            onConfirm={() => void save(confirm === 'remove')}
+          />
+        </>
+      )}
+      {feedback && <FeedbackText feedback={feedback} />}
+    </div>
+  );
+}
+
+function PaletteEditor({ pack, onChange }: { pack: Pack; onChange: (pack: Pack) => void }) {
+  const [mode, setMode] = useState<Mode>('light');
+  const [domain, setDomain] = useState<Domain>('home');
+  const colors = pack[mode];
+  const accent = colors.accents[domain];
+  function setAccent(value?: Accent) {
+    const accents = { ...colors.accents };
+    if (value) accents[domain] = value;
+    else delete accents[domain];
+    onChange({ ...pack, [mode]: { ...colors, accents } });
+  }
+  return (
+    <section className={`${adminCard} space-y-4 p-4`}>
+      <div className="flex flex-wrap items-center gap-2">
+        <h2 className="mr-auto font-bold text-ink">Colors</h2>
+        {MODES.map((key) => (
+          <button
+            type="button"
+            key={key}
+            className={`${adminSmallButton} aria-pressed:bg-profile-tint`}
+            aria-pressed={mode === key}
+            onClick={() => setMode(key)}
+          >
+            {APPEARANCE[key]}
+          </button>
+        ))}
+      </div>
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        Brand gradient
+        {colors.brand.map((value, index) => (
+          <input
+            key={index}
+            type="color"
+            aria-label={`Gradient stop ${index + 1}`}
+            value={value}
+            onChange={(event) => {
+              const brand: Colors['brand'] = [...colors.brand];
+              brand[index] = event.target.value;
+              onChange({ ...pack, [mode]: { ...colors, brand } });
+            }}
+          />
+        ))}
+      </div>
+      <select
+        className={adminInput}
+        aria-label="Tab"
+        value={domain}
+        onChange={(event) => setDomain(event.target.value as Domain)}
+      >
+        {DOMAINS.map((key) => (
+          <option value={key} key={key}>
+            {key} · {colors.accents[key] ? 'Custom' : 'Default'}
+          </option>
+        ))}
+      </select>
+      <label className="flex gap-2 text-sm">
+        <input
+          type="checkbox"
+          checked={!!accent}
+          onChange={(event) => setAccent(event.target.checked ? BASE[mode][domain] : undefined)}
+        />
+        Customize tab accents
+      </label>
+      {accent && (
+        <div className="grid grid-cols-2 gap-3">
+          {(Object.keys(ACCENT_LABELS) as (keyof Accent)[]).map((key) => (
+            <label key={key} className="flex flex-wrap items-center gap-2 text-sm">
+              <input
+                type="color"
+                value={accent[key]}
+                onChange={(event) => setAccent({ ...accent, [key]: event.target.value })}
+              />
+              {ACCENT_LABELS[key]}
+            </label>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+}
+
+function Preview({ mode, pack, source }: { mode: Mode; pack: Pack; source: (slot: Slot) => string | undefined }) {
+  const colors = pack[mode];
+  const day = mode === 'light';
+  const symbol = MOTIFS[pack.motif];
+  return (
+    <section
+      aria-label={`${APPEARANCE[mode]} preview`}
+      className="space-y-3 rounded-lg border border-line p-4"
+      style={{ color: day ? '#1C1B18' : '#FAF8F2', background: day ? '#F7F6F2' : '#141310' }}
+    >
+      <div className="flex items-center gap-2">
+        <Image
+          unoptimized
+          src={source('headerLogo') ?? '/admin-icon.png'}
+          alt="Header logo preview"
+          width={28}
+          height={28}
+          className="h-7 w-7 object-contain"
+        />
+        <strong>
+          {source('headerLogo') ? null : symbol} {APPEARANCE[mode]}
+        </strong>
+        <div aria-hidden className="ml-auto">
+          {source('homeArt') ? (
+            <Image
+              unoptimized
+              src={source('homeArt')!}
+              alt=""
+              width={68}
+              height={30}
+              className="h-8 w-16 object-contain"
+            />
+          ) : (
+            symbol
+          )}
+        </div>
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {DOMAINS.map((key) => {
+          const group = colors.accents[key] ?? BASE[mode][key];
+          return (
+            <span
+              key={key}
+              className="rounded-full px-2 py-1 text-xs font-semibold capitalize"
+              style={{ color: group.onAccent, background: group.accent }}
+            >
+              {key}
+            </span>
+          );
+        })}
+      </div>
+      <div className="flex items-center gap-2">
+        <span
+          className="flex-1 rounded-full px-3 py-2 text-center text-sm font-semibold text-white"
+          style={{ background: `linear-gradient(90deg,${colors.brand.join(',')})` }}
+        >
+          Brand action
+        </span>
+        <Image
+          unoptimized
+          src={source('aboutMark') ?? '/admin/icon-192.png'}
+          alt="About icon preview"
+          width={32}
+          height={32}
+          className="h-8 w-8 rounded-md object-cover"
+        />
+        {!source('aboutMark') && symbol}
+      </div>
+    </section>
+  );
+}

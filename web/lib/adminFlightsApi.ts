@@ -102,6 +102,7 @@ export interface UserFlightsQuery {
 /** What one user gets right now. */
 export interface UserFlights {
   flights: Record<string, boolean>;
+  theme?: { active: { id: string; revision: number } | null; validUntil: number };
   ring: FlightRing;
   /** The profile's home location, or null when it has none. */
   region: { state: string; district: string } | null;

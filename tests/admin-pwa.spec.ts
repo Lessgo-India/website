@@ -1,5 +1,6 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import type { AdminBugSummary } from "../web/lib/adminApi";
+import type { Campaign } from "../web/lib/adminThemesApi";
 import type {
   AdminFlightInput,
   AdminFlightsView,
@@ -25,6 +26,7 @@ interface AdminMockState {
   flights: AdminFlightsView;
   flightSaves: Array<{ key: string; body: AdminFlightInput }>;
   flightChecks: string[];
+  themes: Campaign[];
 }
 
 interface UserReportMock extends Record<string, unknown> {
@@ -75,6 +77,7 @@ async function mockAdminApi(page: Page): Promise<void> {
     flights: flightsView(),
     flightSaves: [],
     flightChecks: [],
+    themes: [],
   };
   mockStates.set(page, state);
   await page.route("**/api/admin/**", async (route) => {
@@ -246,6 +249,21 @@ async function mockAdminApi(page: Page): Promise<void> {
         nextCursor: null,
       });
     }
+    if (path.endsWith("/gateway/themes")) {
+      if (route.request().method() === "PUT") {
+        const { etag, catalog } = route.request().postDataJSON();
+        if (etag !== state.flights.etag) return respond(route, { message: "Changed" }, 409);
+        state.themes = catalog.campaigns;
+        state.flights.etag += "-theme";
+      }
+      return respond(route, {
+        ...state.flights,
+        environment: "production",
+        assetBaseUrl: "https://lessgo.blob.core.windows.net/lessgocontainer/",
+        flight: { ...state.flights.flights[0], key: "custom_theme", enabled: false },
+        catalog: { schemaVersion: 1, campaigns: state.themes },
+      });
+    }
     if (path.endsWith("/gateway/flights/check")) {
       state.flightChecks.push(new URL(route.request().url()).search);
       return respond(route, {
@@ -336,6 +354,41 @@ for (const viewport of [
   });
 }
 
+test("seasonal themes preview, preserve drafts, and require explicit publication", async ({ page }) => {
+  const state = mockStates.get(page)!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/admin/themes");
+  await page.getByRole("button", { name: "New campaign" }).click();
+  await page.getByLabel("Campaign name").fill("Diwali");
+  await page.getByLabel("Add country").selectOption("IN");
+  await page.getByLabel("Bundled motif").selectOption("lights");
+  await expect(page.getByLabel("Day preview")).toBeVisible();
+  await expect(page.getByLabel("Night preview")).toBeVisible();
+  await page.getByRole("button", { name: "Android" }).click();
+  await expect(page.getByText("Bundled artwork only")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(state.themes).toHaveLength(0);
+  state.flights.etag = "another-edit";
+  const publish = async () => {
+    await page.getByRole("button", { name: "Publish campaign" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Publish" }).click();
+  };
+  await publish();
+  await expect(page.getByLabel("Campaign name")).toHaveValue("Diwali");
+  await page.getByRole("button", { name: "Keep my draft" }).click();
+  await publish();
+  await expect(page.getByRole("button", { name: "Copy Diwali" })).toBeVisible();
+  expect(state.themes[0]).toMatchObject({ countries: ["IN"], pack: { motif: "lights" } });
+  await page.getByRole("button", { name: "Copy Diwali" }).click();
+  await expect(page.getByText(/overlaps Diwali/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Publish campaign" })).toBeDisabled();
+  await page.getByRole("button", { name: "Discard draft" }).click();
+  await page.getByRole("button", { name: "Edit Diwali" }).click();
+  await page.getByLabel("Enabled").uncheck();
+  await publish();
+  await expect.poll(() => state.themes[0].enabled).toBe(false);
+});
+
 test("every admin route fits a phone viewport", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   for (const [path, heading] of [
@@ -344,6 +397,7 @@ test("every admin route fits a phone viewport", async ({ page }, testInfo) => {
     ["/admin/bugs", "Bug House"],
     ["/admin/notifications", "Notification Centre"],
     ["/admin/flights", "Flights"],
+    ["/admin/themes", "Themes"],
     ["/admin/settings", "Settings"],
   ] as const) {
     await page.goto(path);
