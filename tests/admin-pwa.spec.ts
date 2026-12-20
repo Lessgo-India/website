@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import type { AdminBugSummary } from "../web/lib/adminApi";
 import type { Campaign } from "../web/lib/adminThemesApi";
 import type {
@@ -448,7 +449,7 @@ test("theme previews and publication correct only low-contrast tab text", async 
   await text.fill("#ffffff");
   const dayText = await text.inputValue();
   expect(dayText).not.toBe("#ffffff");
-  await expect(page.getByLabel("Day preview").getByText("home", { exact: true })).toHaveCSS("color", "rgb(118, 118, 118)");
+  await expect(page.getByLabel("Day preview").getByRole("button", { name: "home", exact: true })).toHaveCSS("color", "rgb(118, 118, 118)");
 
   await page.getByRole("button", { name: "Night", exact: true }).click();
   await customize.check();
@@ -463,6 +464,81 @@ test("theme previews and publication correct only low-contrast tab text", async 
     light: { accents: { home: { accent: "#ffffff", onAccent: "#767676", accentText: dayText } } },
     dark: { accents: { home: { accent: "#000000", onAccent: "#ffffff", accentText: nightText } } },
   });
+});
+
+test("a color file round-trips all screens without changing the campaign or publishing on import", async ({ page }) => {
+  const state = mockStates.get(page)!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/admin/themes");
+  await page.getByRole("button", { name: "New campaign" }).click();
+  await page.getByLabel("Campaign name").fill("Winter");
+  await page.getByLabel("Add country").selectOption("IN");
+  await page.getByLabel("Bundled motif").selectOption("snow");
+  const downloadColors = async () => {
+    const pending = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Download JSON" }).click();
+    const downloaded = await pending;
+    return JSON.parse(await readFile(await downloaded.path(), "utf8"));
+  };
+  const template = await downloadColors();
+  expect(Object.keys(template).sort()).toEqual(["dark", "light", "schemaVersion"]);
+  for (const mode of ["light", "dark"]) {
+    expect(Object.keys(template[mode].screens).sort()).toEqual(["groups", "home", "profile", "split", "updates"]);
+  }
+  template.light.brand[2] = "#ffffff";
+  template.light.screens.groups.bg = "#fff4e8";
+  template.light.screens.groups.accent = "#c8202f";
+  template.light.screens.groups.onAccent = "#c8202f";
+  template.dark.screens.profile.grad = ["#272138", "#201928"];
+  template.dark.screens.split.chipGlow = "#33997722";
+  const upload = (data: string) => page.getByLabel("Import JSON").setInputFiles({
+    name: "winter.json", mimeType: "application/json", buffer: Buffer.from(data),
+  });
+  await upload(JSON.stringify(template));
+  await expect(page.getByText(/Colors imported/)).toBeVisible();
+  expect(state.themes).toHaveLength(0);
+  await page.getByLabel("Tab", { exact: true }).selectOption("groups");
+  await expect(page.getByLabel("Day preview")).toHaveCSS("background-color", "rgb(255, 244, 232)");
+  await expect(page.getByLabel("Fill", { exact: true })).toHaveValue("#c8202f");
+  await expect(page.getByLabel("On fill", { exact: true })).not.toHaveValue("#c8202f");
+  await page.getByText("Screen shades", { exact: true }).click();
+  await page.getByLabel("Card surface", { exact: true }).fill("#fffafa");
+  const exported = await downloadColors();
+  expect(exported.light.screens.groups.surface).toBe("#fffafa");
+  expect(exported.dark.screens.profile.grad).toEqual(["#272138", "#201928"]);
+  expect(exported.dark.screens.split.chipGlow).toBe("#33997722");
+  await upload("{");
+  await expect(page.getByText(/Invalid JSON/)).toBeVisible();
+  await upload(" ".repeat(32769));
+  await expect(page.getByText(/up to 32 KiB/)).toBeVisible();
+  await upload(JSON.stringify({ ...template, enabled: true }));
+  await expect(page.getByText(/Unexpected.*enabled/)).toBeVisible();
+  await upload(JSON.stringify({ ...template, schemaVersion: 2 }));
+  await expect(page.getByText(/Unsupported schemaVersion/)).toBeVisible();
+  template.dark.screens.profile.bg = "#ffffff";
+  await upload(JSON.stringify(template));
+  await expect(page.getByText(/dark\.screens\.profile\.bg/)).toBeVisible();
+  template.dark.screens.profile.bg = "#141310";
+  template.dark.screens.profile.ink = "red";
+  await upload(JSON.stringify(template));
+  await expect(page.getByText(/dark\.screens\.profile\.ink/)).toBeVisible();
+  expect(await downloadColors()).toEqual(exported);
+  await page.getByRole("button", { name: "Publish campaign" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Publish" }).click();
+  await expect.poll(() => state.themes[0]).toMatchObject({
+    name: "Winter", countries: ["IN"], enabled: true,
+    pack: {
+      motif: "snow", assets: {},
+      light: {
+        brand: exported.light.brand,
+        accents: { groups: { accent: "#c8202f", onAccent: exported.light.screens.groups.onAccent } },
+        shades: { groups: { bg: "#fff4e8", surface: "#fffafa" } },
+      },
+      dark: { shades: { split: { chipGlow: "#33997722" } } },
+    },
+  });
+  await page.getByRole("button", { name: "Edit Winter" }).click();
+  expect(await downloadColors()).toEqual(exported);
 });
 
 test("every admin route fits a phone viewport", async ({ page }, testInfo) => {
