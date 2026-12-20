@@ -165,7 +165,11 @@ export default function AdminThemes() {
           <h1 className="mt-1 font-display text-2xl font-extrabold text-ink sm:text-3xl">Themes</h1>
           <p className="mt-1 text-sm text-ink-muted">Schedule seasonal colors and artwork for signed-in accounts.</p>
         </div>
-        {!draft && (
+        {draft ? (
+          <a className={`${adminSmallButton} md:hidden`} href="#theme-preview">
+            Jump to preview
+          </a>
+        ) : (
           <div className="flex flex-wrap gap-2">
             <button
               className={adminSecondaryButton}
@@ -274,7 +278,7 @@ export default function AdminThemes() {
               ))}
           {draft && prepared && (
             <form
-              className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]"
+              className="grid min-w-0 gap-5 md:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]"
               onSubmit={(event) => {
                 event.preventDefault();
                 if (view.environment === 'production') setConfirm('publish');
@@ -429,7 +433,12 @@ export default function AdminThemes() {
                   ))}
                 </section>
               </fieldset>
-              <div className="min-w-0 space-y-4 self-start xl:sticky xl:top-6">
+              <aside
+                id="theme-preview"
+                aria-label="Theme preview"
+                tabIndex={-1}
+                className="min-w-0 scroll-mt-24 space-y-4 self-start md:sticky md:top-20 md:max-h-[calc(100dvh-11rem)] md:overflow-y-auto lg:top-6 lg:max-h-[calc(100dvh-3rem)]"
+              >
                 <div className="flex flex-wrap gap-2">
                   {(['iOS', 'Android'] as const).map((os) => (
                     <button
@@ -505,7 +514,7 @@ export default function AdminThemes() {
                     </button>
                   )}
                 </div>
-              </div>
+              </aside>
             </form>
           )}
           <AdminConfirmDialog
