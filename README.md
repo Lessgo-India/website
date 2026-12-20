@@ -597,7 +597,8 @@ mode. `npm run test:admin-policy` covers the allowlist and the page's rules
    A country campaign wins over a simultaneous worldwide campaign. Two enabled
    schedules sharing a country (or two worldwide schedules) cannot overlap.
 3. Edit Day and Night separately. Each tab inherits its usual palette until
-   customized. Check the contrast warnings and both platform previews. The
+   customized. Tab labels must meet 4.5:1 contrast. Brand gradients can use
+   light stops, so check the white action label in both previews. The
    motif decorates the existing in-app mark and Home; Android uses only the
    included motifs. Optional iOS header, About and Home artwork must be static
    public PNGs up to 512 KiB and 1024 × 1024 each. This does not change the

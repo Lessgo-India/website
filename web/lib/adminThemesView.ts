@@ -98,8 +98,6 @@ export function campaignError(draft: Campaign, others: Campaign[]): string | nul
   for (const mode of MODES) {
     const colors = draft.pack[mode];
     const label = mode === 'light' ? 'Day' : 'Night';
-    if (colors.brand.some((stop) => !readable('#FFFFFF', stop)))
-      return `${label}: use darker gradient stops for 4.5:1 contrast with white.`;
     const surfaces = mode === 'light' ? ['#FFFFFF', '#F7F6F2', '#EEEDE7'] : ['#141310', '#211F1C', '#2D2B27'];
     const heroes =
       mode === 'light'
