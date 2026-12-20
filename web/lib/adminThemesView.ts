@@ -1,4 +1,4 @@
-import type { Accent, Campaign, Domain, Mode, Motif, Slot } from './adminThemesApi';
+import type { Accent, Campaign, Domain, Mode, Motif, Pack, Slot } from './adminThemesApi';
 
 export const DOMAINS = ['home', 'groups', 'split', 'updates', 'profile'] as const;
 export const MODES = ['light', 'dark'] as const;
@@ -58,18 +58,90 @@ export function newCampaign(id: string, now: number): Campaign {
   };
 }
 
+const MIN_CONTRAST = 4.5;
+const SURFACES = {
+  light: ['#FFFFFF', '#F7F6F2', '#EEEDE7'],
+  dark: ['#141310', '#211F1C', '#2D2B27'],
+};
+const HERO: Record<Mode, Record<Domain, string>> = {
+  light: { home: '#E8F5BF', groups: '#FFE3C0', split: '#C4F2DE', updates: '#FFDFD7', profile: '#E9DDFB' },
+  dark: { home: '#333921', groups: '#412C1B', split: '#153F32', updates: '#42231F', profile: '#382B46' },
+};
+
+function rgb(color: string) {
+  return [1, 3, 5].map((index) => parseInt(color.slice(index, index + 2), 16));
+}
+
 function luminance(color: string) {
-  const [r, g, b] = [1, 3, 5].map((index) => {
-    const c = parseInt(color.slice(index, index + 2), 16) / 255;
+  const [r, g, b] = rgb(color).map((channel) => {
+    const c = channel / 255;
     return c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4;
   });
   return 0.2126 * r + 0.7152 * g + 0.0722 * b;
 }
 
-function readable(text: string, surface: string) {
+function minimumContrast(text: string, surfaces: string[]) {
   const a = luminance(text);
-  const b = luminance(surface);
-  return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05) >= 4.5;
+  return Math.min(
+    ...surfaces.map((surface) => {
+      const b = luminance(surface);
+      return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    }),
+  );
+}
+
+function textSurfaces(mode: Mode, domain: Domain) {
+  return [...SURFACES[mode], HERO[mode][domain]];
+}
+
+export function tabContrast(mode: Mode, domain: Domain, group: Accent) {
+  return {
+    onAccent: minimumContrast(group.onAccent, [group.accent]),
+    accentText: minimumContrast(group.accentText, textSurfaces(mode, domain)),
+  };
+}
+
+function readableText(text: string, surfaces: string[]): string {
+  if (minimumContrast(text, surfaces) >= MIN_CONTRAST) return text;
+  const target = minimumContrast('#000000', surfaces) >= minimumContrast('#FFFFFF', surfaces) ? 0 : 255;
+  const channels = rgb(text);
+  const mix = (step: number) =>
+    '#' +
+    channels
+      .map((channel) =>
+        Math.round(channel + ((target - channel) * step) / 255)
+          .toString(16)
+          .padStart(2, '0'),
+      )
+      .join('');
+
+  // Find the first passing tint or shade, checking the actual hex color rather than a rounded ratio.
+  let low = 1;
+  let high = 255;
+  while (low < high) {
+    const middle = Math.floor((low + high) / 2);
+    if (minimumContrast(mix(middle), surfaces) >= MIN_CONTRAST) high = middle;
+    else low = middle + 1;
+  }
+  return mix(low);
+}
+
+export function readablePack(pack: Pack): Pack {
+  const result = { ...pack };
+  for (const mode of MODES) {
+    const accents = { ...pack[mode].accents };
+    for (const domain of DOMAINS) {
+      const group = accents[domain];
+      if (!group) continue;
+      accents[domain] = {
+        ...group,
+        onAccent: readableText(group.onAccent, [group.accent]),
+        accentText: readableText(group.accentText, textSurfaces(mode, domain)),
+      };
+    }
+    result[mode] = { ...pack[mode], accents };
+  }
+  return result;
 }
 
 export function campaignError(draft: Campaign, others: Campaign[]): string | null {
@@ -98,18 +170,11 @@ export function campaignError(draft: Campaign, others: Campaign[]): string | nul
   for (const mode of MODES) {
     const colors = draft.pack[mode];
     const label = mode === 'light' ? 'Day' : 'Night';
-    const surfaces = mode === 'light' ? ['#FFFFFF', '#F7F6F2', '#EEEDE7'] : ['#141310', '#211F1C', '#2D2B27'];
-    const heroes =
-      mode === 'light'
-        ? ['#E8F5BF', '#FFE3C0', '#C4F2DE', '#FFDFD7', '#E9DDFB']
-        : ['#333921', '#412C1B', '#153F32', '#42231F', '#382B46'];
-    for (const [index, domain] of DOMAINS.entries()) {
+    for (const domain of DOMAINS) {
       const group = colors.accents[domain];
       if (!group) continue;
-      if (
-        !readable(group.onAccent, group.accent) ||
-        [...surfaces, heroes[index]].some((bg) => !readable(group.accentText, bg))
-      ) {
+      const { onAccent, accentText } = tabContrast(mode, domain, group);
+      if (!(onAccent >= MIN_CONTRAST && accentText >= MIN_CONTRAST)) {
         return `${label} ${domain}: label and accent text need 4.5:1 contrast.`;
       }
     }

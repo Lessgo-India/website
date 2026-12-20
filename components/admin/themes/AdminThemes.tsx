@@ -30,7 +30,18 @@ import {
   type Pack,
   type Slot,
 } from '@web/lib/adminThemesApi';
-import { BASE, campaignError, DOMAINS, MODES, MOTIFS, newCampaign, SLOT_NAMES, SLOTS } from '@web/lib/adminThemesView';
+import {
+  BASE,
+  campaignError,
+  DOMAINS,
+  MODES,
+  MOTIFS,
+  newCampaign,
+  readablePack,
+  SLOT_NAMES,
+  SLOTS,
+  tabContrast,
+} from '@web/lib/adminThemesView';
 import { COUNTRY_OPTIONS } from '@web/lib/countries';
 import { newIdempotencyKey } from '@web/lib/partner/idempotency';
 
@@ -72,7 +83,8 @@ export default function AdminThemes() {
 
   const campaigns = view?.catalog.campaigns ?? [];
   const current = campaigns.find((item) => item.id === draft?.id);
-  const problem = draft ? campaignError(draft, campaigns) : null;
+  const prepared = draft && { ...draft, pack: readablePack(draft.pack) };
+  const problem = prepared && campaignError(prepared, campaigns);
   const locked = busy || query.loading || !view?.writable;
 
   function edit(item: Campaign | null) {
@@ -111,18 +123,18 @@ export default function AdminThemes() {
   }
 
   async function save(remove: boolean) {
-    if (!draft || !view || locked || conflict || (!remove && problem)) return;
+    if (!prepared || !view || locked || conflict || (!remove && problem)) return;
     setBusy(true);
     setFeedback(null);
     try {
-      const next = campaigns.filter((item) => item.id !== draft.id);
+      const next = campaigns.filter((item) => item.id !== prepared.id);
       if (!remove) {
-        const assets = { ...draft.pack.assets };
+        const assets = { ...prepared.pack.assets };
         for (const slot of SLOTS) {
           const local = art[slot];
           if (local) assets[slot] = await uploadThemeAsset(local.file);
         }
-        next.push({ ...draft, name: draft.name.trim(), pack: { ...draft.pack, assets } });
+        next.push({ ...prepared, name: prepared.name.trim(), pack: { ...prepared.pack, assets } });
       }
       const saved = await publishAdminThemes(view.etag, next);
       query.setData(() => saved);
@@ -130,7 +142,7 @@ export default function AdminThemes() {
       setNow(Date.now());
       setFeedback({
         tone: 'ok',
-        text: `${remove ? 'Removed' : 'Published'} ${draft.name} on ${saved.environment}. The flight is unchanged.`,
+        text: `${remove ? 'Removed' : 'Published'} ${prepared.name} on ${saved.environment}. The flight is unchanged.`,
       });
     } catch (error) {
       if (error instanceof ApiError && error.status === 409) {
@@ -260,7 +272,7 @@ export default function AdminThemes() {
                   </div>
                 </article>
               ))}
-          {draft && (
+          {draft && prepared && (
             <form
               className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1.35fr)_minmax(0,1fr)]"
               onSubmit={(event) => {
@@ -361,7 +373,11 @@ export default function AdminThemes() {
                     ))}
                   </div>
                 </section>
-                <PaletteEditor pack={draft.pack} onChange={(pack) => setDraft({ ...draft, pack })} />
+                <PaletteEditor
+                  pack={draft.pack}
+                  prepared={prepared.pack}
+                  onChange={(pack) => setDraft({ ...draft, pack })}
+                />
                 <section className={`${adminCard} space-y-3 p-4`}>
                   <h2 className="font-bold text-ink">In-app art</h2>
                   <label className={adminLabel}>
@@ -434,7 +450,7 @@ export default function AdminThemes() {
                   <Preview
                     key={mode}
                     mode={mode}
-                    pack={draft.pack}
+                    pack={prepared.pack}
                     source={(slot) => {
                       if (platform === 'Android') return undefined;
                       const asset = draft.pack.assets[slot];
@@ -509,11 +525,13 @@ export default function AdminThemes() {
   );
 }
 
-function PaletteEditor({ pack, onChange }: { pack: Pack; onChange: (pack: Pack) => void }) {
+function PaletteEditor({ pack, prepared, onChange }: { pack: Pack; prepared: Pack; onChange: (pack: Pack) => void }) {
   const [mode, setMode] = useState<Mode>('light');
   const [domain, setDomain] = useState<Domain>('home');
   const colors = pack[mode];
   const accent = colors.accents[domain];
+  const effective = prepared[mode].accents[domain];
+  const ratios = effective && tabContrast(mode, domain, effective);
   function setAccent(value?: Accent) {
     const accents = { ...colors.accents };
     if (value) accents[domain] = value;
@@ -572,18 +590,25 @@ function PaletteEditor({ pack, onChange }: { pack: Pack; onChange: (pack: Pack) 
         />
         Customize tab accents
       </label>
-      {accent && (
+      {accent && effective && ratios && (
         <div className="grid grid-cols-2 gap-3">
           {(Object.keys(ACCENT_LABELS) as (keyof Accent)[]).map((key) => (
             <label key={key} className="flex flex-wrap items-center gap-2 text-sm">
               <input
                 type="color"
-                value={accent[key]}
+                value={effective[key]}
                 onChange={(event) => setAccent({ ...accent, [key]: event.target.value })}
               />
               {ACCENT_LABELS[key]}
             </label>
           ))}
+          <p className={`${adminHint} col-span-2`} role="status">
+            Text and On fill adjust automatically to meet 4.5:1 contrast.
+            <span className="mt-1 block font-mono">
+              Text {effective.accentText} ({ratios.accentText.toFixed(2)}:1) · On fill {effective.onAccent} (
+              {ratios.onAccent.toFixed(2)}:1)
+            </span>
+          </p>
         </div>
       )}
     </section>
