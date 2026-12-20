@@ -362,6 +362,10 @@ test("seasonal themes preview, preserve drafts, and require explicit publication
   await page.getByLabel("Campaign name").fill("Diwali");
   await page.getByLabel("Add country").selectOption("IN");
   await page.getByLabel("Bundled motif").selectOption("lights");
+  await page.getByLabel("Gradient stop 3").fill("#dfe7f2");
+  await page.getByRole("button", { name: "Night", exact: true }).click();
+  await page.getByLabel("Gradient stop 3").fill("#ffffff");
+  await expect(page.getByRole("button", { name: "Publish campaign" })).toBeEnabled();
   await expect(page.getByLabel("Day preview")).toBeVisible();
   await expect(page.getByLabel("Night preview")).toBeVisible();
   await page.getByRole("button", { name: "Android" }).click();
@@ -379,6 +383,8 @@ test("seasonal themes preview, preserve drafts, and require explicit publication
   await publish();
   await expect(page.getByRole("button", { name: "Copy Diwali" })).toBeVisible();
   expect(state.themes[0]).toMatchObject({ countries: ["IN"], pack: { motif: "lights" } });
+  expect(state.themes[0].pack.light.brand[2]).toBe("#dfe7f2");
+  expect(state.themes[0].pack.dark.brand[2]).toBe("#ffffff");
   await page.getByRole("button", { name: "Copy Diwali" }).click();
   await expect(page.getByText(/overlaps Diwali/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Publish campaign" })).toBeDisabled();
