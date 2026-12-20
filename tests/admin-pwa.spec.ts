@@ -395,6 +395,40 @@ test("seasonal themes preview, preserve drafts, and require explicit publication
   await expect.poll(() => state.themes[0].enabled).toBe(false);
 });
 
+test("theme previews and publication correct only low-contrast tab text", async ({ page }) => {
+  const state = mockStates.get(page)!;
+  await page.goto("/admin/themes");
+  await page.getByRole("button", { name: "New campaign" }).click();
+  await page.getByLabel("Campaign name").fill("Christmas");
+  await page.getByLabel("Worldwide").check();
+  const customize = page.getByLabel("Customize tab accents");
+  const fill = page.getByLabel("Fill", { exact: true });
+  const label = page.getByLabel("On fill", { exact: true });
+  const text = page.getByLabel("Text", { exact: true });
+  await customize.check();
+  await fill.fill("#ffffff");
+  await label.fill("#777777"); // 4.478:1 against white fails even though it rounds to 4.5.
+  await expect(label).toHaveValue("#767676");
+  await text.fill("#ffffff");
+  const dayText = await text.inputValue();
+  expect(dayText).not.toBe("#ffffff");
+  await expect(page.getByLabel("Day preview").getByText("home", { exact: true })).toHaveCSS("color", "rgb(118, 118, 118)");
+
+  await page.getByRole("button", { name: "Night", exact: true }).click();
+  await customize.check();
+  await fill.fill("#000000");
+  await label.fill("#ffffff");
+  await text.fill("#000000");
+  const nightText = await text.inputValue();
+  expect(nightText).not.toBe("#000000");
+  await page.getByRole("button", { name: "Publish campaign" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Publish" }).click();
+  await expect.poll(() => state.themes[0]?.pack).toMatchObject({
+    light: { accents: { home: { accent: "#ffffff", onAccent: "#767676", accentText: dayText } } },
+    dark: { accents: { home: { accent: "#000000", onAccent: "#ffffff", accentText: nightText } } },
+  });
+});
+
 test("every admin route fits a phone viewport", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
   for (const [path, heading] of [
