@@ -25,6 +25,7 @@ import {
   type Campaign,
   type Colors,
   type Domain,
+  type LauncherIcon,
   type Mode,
   type Motif,
   type Pack,
@@ -46,6 +47,7 @@ import {
 import { COUNTRY_OPTIONS } from '@web/lib/countries';
 import { newIdempotencyKey } from '@web/lib/partner/idempotency';
 import { ColorFiles, ShadeEditor } from './ThemeColorControls';
+import { LauncherIconPicker } from './LauncherIconPicker';
 
 const APPEARANCE = { light: 'Day', dark: 'Night' };
 const ACCENT_LABELS = { accent: 'Fill', accent2: 'Secondary', accentText: 'Text', onAccent: 'On fill' };
@@ -88,7 +90,11 @@ export default function AdminThemes() {
   const campaigns = view?.catalog.campaigns ?? [];
   const current = campaigns.find((item) => item.id === draft?.id);
   const prepared = draft && { ...draft, pack: readablePack(draft.pack) };
-  const problem = prepared && campaignError(prepared, campaigns);
+  const icons = view?.launcherIcons ?? [];
+  const launcher = icons.find((icon) => icon.key === draft?.pack.launcherIcon);
+  const problem = draft?.pack.launcherIcon && !launcher
+    ? 'This launcher icon is no longer available. Choose another icon or select No seasonal icon.'
+    : prepared && campaignError(prepared, campaigns);
   const locked = busy || readingColors || query.loading || !view?.writable;
 
   function edit(item: Campaign | null) {
@@ -251,6 +257,11 @@ export default function AdminThemes() {
                     <p className={adminHint}>
                       {utc(item.startsAt).replace('T', ' ')} to {utc(item.endsAt).replace('T', ' ')} UTC
                     </p>
+                    {item.pack.launcherIcon && (
+                      <p className={adminHint}>
+                        Launcher icon: {icons.find((icon) => icon.key === item.pack.launcherIcon)?.label ?? 'Unavailable'}
+                      </p>
+                    )}
                   </div>
                   <div className="flex gap-2">
                     <button
@@ -382,6 +393,16 @@ export default function AdminThemes() {
                     ))}
                   </div>
                 </section>
+                <LauncherIconPicker
+                  icons={icons}
+                  value={draft.pack.launcherIcon}
+                  onChange={(key) => {
+                    const pack = { ...draft.pack };
+                    if (key) pack.launcherIcon = key;
+                    else delete pack.launcherIcon;
+                    setDraft({ ...draft, pack });
+                  }}
+                />
                 <PaletteEditor
                   pack={draft.pack}
                   prepared={prepared.pack}
@@ -410,7 +431,7 @@ export default function AdminThemes() {
                   </label>
                   <p className={adminHint}>
                     Android uses the bundled motif. Optional public iOS overrides: static PNGs, up to 512 KiB and 1024 ×
-                    1024 each. No launcher changes.
+                    1024 each. These uploads are separate from the launcher icon.
                   </p>
                   {SLOTS.map((slot) => (
                     <div key={slot} className="flex flex-wrap items-center justify-between gap-2">
@@ -470,6 +491,8 @@ export default function AdminThemes() {
                     domain={domain}
                     onDomain={setDomain}
                     pack={prepared.pack}
+                    platform={platform}
+                    launcher={launcher}
                     source={(slot) => {
                       if (platform === 'Android') return undefined;
                       const asset = draft.pack.assets[slot];
@@ -669,15 +692,20 @@ function Preview({
   domain,
   onDomain,
   pack,
+  platform,
+  launcher,
   source,
 }: {
   mode: Mode;
   domain: Domain;
   onDomain: (domain: Domain) => void;
   pack: Pack;
+  platform: 'iOS' | 'Android';
+  launcher?: LauncherIcon;
   source: (slot: Slot) => string | undefined;
 }) {
   const colors = pack[mode];
+  const android = platform === 'Android';
   const shade = screenShades(colors, mode, domain);
   const selected = colors.accents[domain] ?? BASE[mode][domain];
   const symbol = MOTIFS[pack.motif];
@@ -687,6 +715,22 @@ function Preview({
       className="space-y-3 rounded-lg border border-line p-4"
       style={{ color: shade.ink, background: shade.bg, borderColor: shade.faint }}
     >
+      {launcher && (
+        <div className="flex items-center gap-2 border-b pb-3" style={{ borderColor: shade.faint }}>
+          <Image
+            unoptimized
+            src={launcher.preview[android ? 'android' : mode === 'dark' ? 'iosDark' : 'ios']}
+            alt="Launcher icon preview"
+            width={44}
+            height={44}
+            className={android ? 'rounded-full' : 'rounded-xl'}
+          />
+          <div className="min-w-0 break-words text-xs">
+            <strong className="block">{launcher.label}</strong>
+            {platform} · App {launcher.minVersion[android ? 'android' : 'ios']}+
+          </div>
+        </div>
+      )}
       <div className="flex items-center gap-2">
         <Image
           unoptimized

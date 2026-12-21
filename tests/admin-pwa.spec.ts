@@ -1,7 +1,7 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import type { AdminBugSummary } from "../web/lib/adminApi";
-import type { Campaign } from "../web/lib/adminThemesApi";
+import type { Campaign, LauncherIcon } from "../web/lib/adminThemesApi";
 import type {
   AdminFlightInput,
   AdminFlightsView,
@@ -28,6 +28,7 @@ interface AdminMockState {
   flightSaves: Array<{ key: string; body: AdminFlightInput }>;
   flightChecks: string[];
   themes: Campaign[];
+  launcherIcons: LauncherIcon[];
 }
 
 interface UserReportMock extends Record<string, unknown> {
@@ -79,6 +80,7 @@ async function mockAdminApi(page: Page): Promise<void> {
     flightSaves: [],
     flightChecks: [],
     themes: [],
+    launcherIcons: [],
   };
   mockStates.set(page, state);
   await page.route("**/api/admin/**", async (route) => {
@@ -262,6 +264,7 @@ async function mockAdminApi(page: Page): Promise<void> {
         environment: "production",
         assetBaseUrl: "https://lessgo.blob.core.windows.net/lessgocontainer/",
         flight: { ...state.flights.flights[0], key: "custom_theme", enabled: false },
+        launcherIcons: state.launcherIcons,
         catalog: { schemaVersion: 1, campaigns: state.themes },
       });
     }
@@ -430,6 +433,71 @@ test("seasonal themes preview, preserve drafts, and require explicit publication
   await page.getByLabel("Enabled").uncheck();
   await publish();
   await expect.poll(() => state.themes[0].enabled).toBe(false);
+});
+
+test("the theme launcher picker previews release artwork, persists one key, copies and clears it", async ({ page }) => {
+  const state = mockStates.get(page)!;
+  const [ios, iosDark, android] = await page.evaluate(() =>
+    ["red", "blue", "green"].map((color) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 4;
+      const context = canvas.getContext("2d")!;
+      context.fillStyle = color;
+      context.fillRect(0, 0, 4, 4);
+      return canvas.toDataURL();
+    }),
+  );
+  const icon = {
+    key: "lantern", label: "Lantern Festival", minVersion: { ios: "8.1.0", android: "8.2.0" },
+    preview: { ios, iosDark, android },
+  };
+  state.launcherIcons.push({ ...icon, key: "star", label: "Star" }, icon);
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.goto("/admin/themes");
+  await page.getByRole("button", { name: "New campaign" }).click();
+  await page.getByLabel("Campaign name").fill("Festival");
+  await page.getByLabel("Worldwide").check();
+  const none = page.getByRole("radio", { name: "No seasonal icon" });
+  const option = page.getByRole("radio", { name: icon.label });
+  await expect(none).toBeChecked();
+  await expect(page.getByRole("radio", { name: "Star" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Lantern Festival on iOS" })).toHaveAttribute("src", ios);
+  await expect(page.getByRole("img", { name: "Lantern Festival on Android" })).toHaveAttribute("src", android);
+  await option.check();
+  const day = page.getByLabel("Day preview").getByAltText("Launcher icon preview");
+  const night = page.getByLabel("Night preview").getByAltText("Launcher icon preview");
+  await expect(day).toHaveAttribute("src", ios);
+  await expect(night).toHaveAttribute("src", iosDark);
+  await page.getByRole("button", { name: "Android" }).click();
+  await expect(day).toHaveAttribute("src", android);
+  await expect(night).toHaveAttribute("src", android);
+  await expect(page.getByLabel("Day preview")).toContainText("8.2.0");
+  const pending = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download JSON" }).click();
+  const buffer = await readFile(await (await pending).path());
+  expect(JSON.parse(buffer.toString())).not.toHaveProperty("launcherIcon");
+  await page.getByLabel("Import JSON").setInputFiles({ name: "colors.json", mimeType: "application/json", buffer });
+  await expect(page.getByText(/Colors imported/)).toBeVisible();
+  await expect(option).toBeChecked();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(state.themes).toHaveLength(0);
+  const publish = async () => {
+    await page.getByRole("button", { name: "Publish campaign" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Publish" }).click();
+    await expect(page.getByRole("button", { name: "Edit Festival", exact: true })).toBeVisible();
+  };
+  await publish();
+  expect(state.themes[0].pack.launcherIcon).toBe(icon.key);
+  expect(JSON.stringify(state.themes)).not.toContain("data:image");
+  await page.getByRole("button", { name: "Copy Festival" }).click();
+  await expect(option).toBeChecked();
+  await page.getByRole("button", { name: "Discard draft" }).click();
+  await page.getByRole("button", { name: "Edit Festival" }).click();
+  await expect(option).toBeChecked();
+  await none.check();
+  await expect(day).toHaveCount(0);
+  await publish();
+  expect(state.themes[0].pack).not.toHaveProperty("launcherIcon");
 });
 
 test("theme previews and publication correct only low-contrast tab text", async ({ page }) => {

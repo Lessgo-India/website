@@ -599,20 +599,27 @@ mode. `npm run test:admin-policy` covers the allowlist and the page's rules
    the UTC start and exclusive end. Local equivalents are shown for reference.
    A country campaign wins over a simultaneous worldwide campaign. Two enabled
    schedules sharing a country (or two worldwide schedules) cannot overlap.
-3. Edit Day and Night separately. Each tab inherits its usual palette until
+3. **Launcher icon** defaults to **No seasonal icon**. In New, Edit or Copy,
+   select a card to offer a bundled Home Screen icon. The thumbnails and
+   minimum app versions come from the gateway's release catalog for this
+   environment. Switch iOS/Android to see the selection in the Day and Night
+   previews. Older builds still get the in-app theme. Users apply the icon in
+   Profile → Appearance and can restore the default there even after expiry.
+   Clearing the selection stops offering it, not a user's existing choice.
+4. Edit Day and Night separately. Each tab inherits its usual palette until
    customized. The editor lightens or darkens **On fill** against the tab fill
    and **Text** against the tab's surfaces until both reach at least 4.5:1.
    It previews and publishes the adjusted colors without changing the fill,
    secondary color or brand gradient. Check white action labels in both previews. The
    motif decorates the existing in-app mark and Home; Android uses only the
    included motifs. Optional iOS header, About and Home artwork must be static
-   public PNGs up to 512 KiB and 1024 × 1024 each. This does not change the
-   device launcher, fonts or app controls.
-4. **Publish campaign** uploads changed art and saves the schedule. Production
+   public PNGs up to 512 KiB and 1024 × 1024 each. These uploads do not change
+   the device launcher, fonts or app controls.
+5. **Publish campaign** uploads changed art and saves the schedule. Production
    requires confirmation. A concurrent edit reloads the published schedule;
    review it before keeping your draft. A failed publish leaves the previous
    schedule in force. Remove expired or disabled entries to free catalog space.
-5. Separately, set the `custom_theme` flight's minimum app version and audience
+6. Separately, set the `custom_theme` flight's minimum app version and audience
    in `/admin/flights`. Start with Devs, then Team, Beta and a small percentage
    of Everyone. Check an account with its mobile platform and version. The app
    discovers the switch at sign-in or on a stale foreground refresh; enabled
@@ -636,8 +643,8 @@ restores that tab's defaults for the selected appearance.
 
 **Import JSON** reads one UTF-8 `.json` file (maximum 32 KiB) in the browser.
 It replaces only the draft's colors after checking the whole file. Invalid
-files leave the previous draft intact. Names, schedule, countries, motif, images,
-and the flight do not travel with the file. Review the adjusted colors and use
+files leave the previous draft intact. Names, schedule, countries, launcher icon,
+motif, images and the flight do not travel with the file. Review the adjusted colors and use
 **Publish campaign** to save. The full published catalog is limited to 32,000
 bytes; remove expired campaigns when needed.
 

@@ -27,8 +27,15 @@ export type Colors = {
   shades?: Partial<Record<Domain, ScreenShades>>;
 };
 export type ThemeAsset = { key: string; sha256: string; width: number; height: number; bytes: number };
+export interface LauncherIcon {
+  key: string;
+  label: string;
+  minVersion: { ios: string; android: string };
+  preview: { ios: string; iosDark: string; android: string };
+}
 export type Pack = Record<Mode, Colors> & {
   motif: Motif;
+  launcherIcon?: string;
   assets: Partial<Record<Slot, ThemeAsset>>;
 };
 export interface Campaign {
@@ -50,6 +57,7 @@ export interface ThemesView {
   updatedAt: string | null;
   flight: AdminFlight;
   assetBaseUrl: string | null;
+  launcherIcons?: LauncherIcon[];
   catalog: { schemaVersion: 1; campaigns: Campaign[] };
 }
 
