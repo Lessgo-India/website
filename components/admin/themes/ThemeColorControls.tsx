@@ -78,8 +78,8 @@ export function ColorFiles({
         </label>
       </div>
       <p className={adminHint}>
-        Download the current colors as a template. Import replaces both palettes in this draft only. Artwork, dates and
-        countries stay unchanged.
+        Download the current colors as a template. Import replaces both palettes in this draft only. The launcher icon,
+        artwork, dates and countries stay unchanged.
       </p>
       {feedback && (
         <div className="break-words">

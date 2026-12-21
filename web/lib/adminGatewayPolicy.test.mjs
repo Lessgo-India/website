@@ -19,6 +19,26 @@ import {
 
 const id = "66aa11bb22cc33dd44ee55ff";
 
+test("themes accept only the optional launcher key, never preview data or an artwork URL", () => {
+  const valid = (extra) =>
+    isValidAdminPutBody(["themes"], {
+      etag: "revision",
+      catalog: {
+        schemaVersion: 1,
+        campaigns: [{
+          id: "winter", name: "Winter", revision: 1, enabled: true, countries: "worldwide", startsAt: 1, endsAt: 10,
+          pack: { light: {}, dark: {}, motif: "snow", assets: {}, ...extra },
+        }],
+      },
+    });
+  assert.equal(valid({}), true);
+  assert.equal(valid({ launcherIcon: "christmas" }), true);
+  for (const launcherIcon of [null, "", 5, {}, "../icon", "https://example.org/art.png", "data:image/png;base64,aaa"]) {
+    assert.equal(valid({ launcherIcon }), false);
+  }
+  assert.equal(valid({ launcherIcon: "christmas", preview: "preview" }), false);
+});
+
 test("allows only known admin reads and their documented query parameters", () => {
   assert.equal(isAllowedAdminRead(["health"], new URLSearchParams()), true);
   assert.equal(

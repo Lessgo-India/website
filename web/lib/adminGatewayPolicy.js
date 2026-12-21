@@ -630,7 +630,12 @@ export function isValidAdminPutBody(segments, body) {
         typeof item.enabled === "boolean" && Number.isSafeInteger(item.revision) &&
         Number.isSafeInteger(item.startsAt) && Number.isSafeInteger(item.endsAt) &&
         (item.countries === "worldwide" || Array.isArray(item.countries)) &&
-        isPlainObject(item.pack) && exactKeys(item.pack, ["motif", "light", "dark", "assets"]),
+        isPlainObject(item.pack) &&
+        (item.pack.launcherIcon === undefined
+          ? exactKeys(item.pack, ["motif", "light", "dark", "assets"])
+          : exactKeys(item.pack, ["motif", "light", "dark", "assets", "launcherIcon"]) &&
+            typeof item.pack.launcherIcon === "string" &&
+            /^[a-z][a-z0-9_]{0,31}$/.test(item.pack.launcherIcon)),
       );
   }
   if (kind === "flight-rings") return validFlightRingsInput(body);
