@@ -58,6 +58,7 @@ export interface ThemesView {
   flight: AdminFlight;
   assetBaseUrl: string | null;
   launcherIcons?: LauncherIcon[];
+  bundledLogoDigests?: string[];
   catalog: { schemaVersion: 1; campaigns: Campaign[] };
 }
 

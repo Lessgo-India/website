@@ -100,9 +100,20 @@ export default function AdminThemes() {
   const locked = busy || readingColors || query.loading || !view?.writable;
 
   function previewSource(slot: Slot) {
-    if (platform === 'Android') return undefined;
-    const asset = draft?.pack.assets[slot];
-    return art[slot]?.url ?? (asset && view?.assetBaseUrl ? view.assetBaseUrl + asset.key : undefined);
+    const assets = draft?.pack.assets;
+    if (platform === 'Android') {
+      if (slot === 'homeArt') return undefined;
+      const primary = art.aboutMark || assets?.aboutMark ? 'aboutMark' : 'headerLogo';
+      const mark = assets?.[primary];
+      return !art[primary] && mark && view?.bundledLogoDigests?.includes(mark.sha256) && view.assetBaseUrl
+        ? view.assetBaseUrl + mark.key
+        : undefined;
+    }
+    const source = (key: Slot) => {
+      const asset = assets?.[key];
+      return art[key]?.url ?? (asset && view?.assetBaseUrl ? view.assetBaseUrl + asset.key : undefined);
+    };
+    return source(slot) ?? (slot === 'homeArt' ? undefined : source(slot === 'headerLogo' ? 'aboutMark' : 'headerLogo'));
   }
 
   function edit(item: Campaign | null) {
@@ -183,7 +194,7 @@ export default function AdminThemes() {
         <div>
           <p className="text-xs font-bold uppercase tracking-wide text-gold">Releases</p>
           <h1 className="mt-1 font-display text-2xl font-extrabold text-ink sm:text-3xl">Themes</h1>
-          <p className="mt-1 text-sm text-ink-muted">Schedule seasonal colors and artwork for signed-in accounts.</p>
+          <p className="mt-1 text-sm text-ink-muted">Schedule seasonal colors and artwork. Worldwide logos can also appear before sign-in.</p>
         </div>
         {draft ? (
           <a className={`${adminSmallButton} md:hidden`} href="#theme-preview">
@@ -439,8 +450,9 @@ export default function AdminThemes() {
                     </select>
                   </label>
                   <p className={adminHint}>
-                    Android uses the bundled motif. Optional public iOS overrides: static PNGs, up to 512 KiB and 1024 ×
-                    1024 each. These uploads are separate from the launcher icon.
+                    Use the About icon for Splash and Welcome (468 px recommended) and the Header logo for small marks
+                    (108 px). iOS uses the public PNGs; Android uses matching bundled logos and motifs. Static PNGs
+                    only, up to 512 KiB and 1024 × 1024 each. These do not change the launcher icon.
                   </p>
                   {SLOTS.map((slot) => (
                     <div key={slot} className="flex flex-wrap items-center justify-between gap-2">
@@ -516,14 +528,14 @@ export default function AdminThemes() {
                           key={mode}
                           mode={mode}
                           pack={prepared.pack}
-                          logo={previewSource('headerLogo') ?? previewSource('aboutMark')}
+                          logo={previewSource('aboutMark')}
                           decoration={previewSource('homeArt')}
                         />
                       ))}
                     </div>
                     <p className={adminHint}>
-                      The app uses the brand gradient, Home colors and motif automatically. iOS adds verified artwork
-                      when ready. The first screen shown by the operating system stays the same.
+                      The app uses the brand gradient, Home colors and motif automatically. Welcome uses the large
+                      logo only on worldwide campaigns with a full rollout. The operating system’s first frame stays the same.
                     </p>
                   </>
                 ) : (
