@@ -611,16 +611,20 @@ mode. `npm run test:admin-policy` covers the allowlist and the page's rules
    and **Text** against the tab's surfaces until both reach at least 4.5:1.
    It previews and publishes the adjusted colors without changing the fill,
    secondary color or brand gradient. Check white action labels in both previews. The
-   motif decorates the existing in-app mark and Home; Android uses only the
-   included motifs. Optional iOS header, About and Home artwork must be static
+   motif decorates the in-app mark and Home. Optional header, About and Home artwork must be static
    public PNGs up to 512 KiB and 1024 × 1024 each. These uploads do not change
    the device launcher, fonts or app controls.
    Select **Splash** beside the platform controls to preview the Day and Night
    launch covers. Every campaign uses its brand gradient, Home colors and
    motif automatically, even if it was published before this feature. No
-   extra JSON field, image or launcher selection is required. iOS can show
-   the verified header logo (or About icon) and Home decoration when ready;
-   Android uses bundled art. The phone's native first frame stays unchanged.
+   extra JSON field, image or launcher selection is required. Use **About icon**
+   for the large mark (468 px) and **Header logo** for small marks (108 px).
+   iOS uses verified images and falls back between the two logo slots. Android
+   can show the same logo when its stored digest matches an image shipped in
+   the app; the Android preview checks the published image, not an unsaved
+   replacement. The phone's native first frame stays unchanged.
+   A worldwide logo can appear on Splash and Welcome before sign-in only
+   with an unrestricted 100% rollout for the environment's default ring.
    If the app hasn't confirmed an eligible theme in time, it launches with
    its standard cover rather than waiting. Choose **Screens** to return.
 5. **Publish campaign** uploads changed art and saves the schedule. Production

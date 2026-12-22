@@ -263,6 +263,7 @@ async function mockAdminApi(page: Page): Promise<void> {
         ...state.flights,
         environment: "production",
         assetBaseUrl: "https://lessgo.blob.core.windows.net/lessgocontainer/",
+        bundledLogoDigests: ["a".repeat(64)],
         flight: { ...state.flights.flights[0], key: "custom_theme", enabled: false },
         launcherIcons: state.launcherIcons,
         catalog: { schemaVersion: 1, campaigns: state.themes },
@@ -470,6 +471,35 @@ test("splash previews follow the draft in both modes without changing the theme 
   await expect(page.getByLabel("Day preview")).toBeVisible();
   await expect(page.getByLabel("Campaign name")).toHaveValue("Festival");
   expect(state.themes).toHaveLength(0);
+  expect(state.requestCounts["/api/admin/gateway/themes/assets"]).toBeUndefined();
+});
+
+test("Android previews a matching packaged in-app mark but not an unshipped replacement", async ({ page }) => {
+  const state = mockStates.get(page)!;
+  await page.goto("/admin/themes");
+  await page.getByRole("button", { name: "New campaign" }).click();
+  await page.getByLabel("Campaign name").fill("December");
+  await page.getByLabel("Worldwide").check();
+  await page.getByRole("button", { name: "Publish campaign" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Publish" }).click();
+  await expect.poll(() => state.themes.length).toBe(1);
+  state.themes[0].pack.assets.aboutMark = {
+    key: "theme-assets/11111111-1111-4111-8111-111111111111.png",
+    sha256: "a".repeat(64), width: 468, height: 468, bytes: 12000,
+  };
+  await page.route("https://lessgo.blob.core.windows.net/**", async (route) =>
+    route.fulfill({ contentType: "image/png", body: await readFile("public/admin/icon-192.png") }));
+  await page.reload();
+  await page.getByRole("button", { name: "Edit December" }).click();
+  await page.getByRole("button", { name: "Android", exact: true }).click();
+  await expect(page.getByRole("img", { name: "Header logo preview" }).first()).toHaveAttribute("src", /theme-assets/);
+  await page.getByRole("button", { name: "Splash", exact: true }).click();
+  const mark = page.getByRole("img", { name: "Day splash preview" }).locator('img[src*="theme-assets"]');
+  await expect(mark).toHaveCount(1);
+  await page.getByLabel("About icon", { exact: true }).setInputFiles({
+    name: "new.png", mimeType: "image/png", buffer: await readFile("public/admin/icon-192.png"),
+  });
+  await expect(mark).toHaveCount(0);
   expect(state.requestCounts["/api/admin/gateway/themes/assets"]).toBeUndefined();
 });
 
