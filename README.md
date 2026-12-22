@@ -615,6 +615,14 @@ mode. `npm run test:admin-policy` covers the allowlist and the page's rules
    included motifs. Optional iOS header, About and Home artwork must be static
    public PNGs up to 512 KiB and 1024 × 1024 each. These uploads do not change
    the device launcher, fonts or app controls.
+   Select **Splash** beside the platform controls to preview the Day and Night
+   launch covers. Every campaign uses its brand gradient, Home colors and
+   motif automatically, even if it was published before this feature. No
+   extra JSON field, image or launcher selection is required. iOS can show
+   the verified header logo (or About icon) and Home decoration when ready;
+   Android uses bundled art. The phone's native first frame stays unchanged.
+   If the app hasn't confirmed an eligible theme in time, it launches with
+   its standard cover rather than waiting. Choose **Screens** to return.
 5. **Publish campaign** uploads changed art and saves the schedule. Production
    requires confirmation. A concurrent edit reloads the published schedule;
    review it before keeping your draft. A failed publish leaves the previous

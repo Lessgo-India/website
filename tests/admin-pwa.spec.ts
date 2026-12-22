@@ -435,6 +435,44 @@ test("seasonal themes preview, preserve drafts, and require explicit publication
   await expect.poll(() => state.themes[0].enabled).toBe(false);
 });
 
+test("splash previews follow the draft in both modes without changing the theme or uploading art", async ({ page }) => {
+  const state = mockStates.get(page)!;
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.goto("/admin/themes");
+  await page.getByRole("button", { name: "New campaign" }).click();
+  await page.getByLabel("Campaign name").fill("Festival");
+  await page.getByLabel("Worldwide").check();
+  await page.getByLabel("Gradient stop 1").fill("#b21929");
+  await page.getByLabel("Bundled motif").selectOption("snow");
+  await page.getByRole("button", { name: "Splash", exact: true }).click();
+  const day = page.getByRole("img", { name: "Day splash preview" });
+  const night = page.getByRole("img", { name: "Night splash preview" });
+  await expect(day).toHaveCSS("background-image", /178, 25, 41/);
+  await expect(night).not.toHaveCSS("background-image", /178, 25, 41/);
+  await expect(day).toContainText("❄");
+  await page.getByRole("button", { name: "Night", exact: true }).click();
+  await page.getByLabel("Gradient stop 3").fill("#42876a");
+  await expect(night).toHaveCSS("background-image", /66, 135, 106/);
+  await page.getByLabel("Bundled motif").selectOption("hearts");
+  await expect(night).toContainText("❤");
+  const file = { name: "mark.png", mimeType: "image/png", buffer: await readFile("public/admin/icon-192.png") };
+  await page.getByLabel("Header logo", { exact: true }).setInputFiles(file);
+  await page.getByLabel("Home decoration", { exact: true }).setInputFiles(file);
+  await expect(day.locator('img[src^="blob:"]')).toHaveCount(2);
+  await page.getByRole("button", { name: "Android", exact: true }).click();
+  await expect(day.locator('img[src^="blob:"]')).toHaveCount(0);
+  await expect(day).toContainText("❤");
+  await page.getByLabel("Bundled motif").selectOption("none");
+  await expect(day).not.toContainText("❤");
+  await expect(day).toHaveCSS("background-image", /178, 25, 41/);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole("button", { name: "Screens", exact: true }).click();
+  await expect(page.getByLabel("Day preview")).toBeVisible();
+  await expect(page.getByLabel("Campaign name")).toHaveValue("Festival");
+  expect(state.themes).toHaveLength(0);
+  expect(state.requestCounts["/api/admin/gateway/themes/assets"]).toBeUndefined();
+});
+
 test("the theme launcher picker previews release artwork, persists one key, copies and clears it", async ({ page }) => {
   const state = mockStates.get(page)!;
   const [ios, iosDark, android] = await page.evaluate(() =>

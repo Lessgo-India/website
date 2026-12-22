@@ -48,6 +48,7 @@ import { COUNTRY_OPTIONS } from '@web/lib/countries';
 import { newIdempotencyKey } from '@web/lib/partner/idempotency';
 import { ColorFiles, ShadeEditor } from './ThemeColorControls';
 import { LauncherIconPicker } from './LauncherIconPicker';
+import { SplashPreview } from './SplashPreview';
 
 const APPEARANCE = { light: 'Day', dark: 'Night' };
 const ACCENT_LABELS = { accent: 'Fill', accent2: 'Secondary', accentText: 'Text', onAccent: 'On fill' };
@@ -76,6 +77,7 @@ export default function AdminThemes() {
   const [feedback, setFeedback] = useState<CardFeedback | null>(null);
   const [now, setNow] = useState(Date.now);
   const [platform, setPlatform] = useState<'iOS' | 'Android'>('iOS');
+  const [preview, setPreview] = useState<'Screens' | 'Splash'>('Screens');
   const urls = useRef(new Set<string>());
   const cancelConfirmation = useCallback(() => setConfirm(null), []);
   useEffect(() => {
@@ -97,10 +99,17 @@ export default function AdminThemes() {
     : prepared && campaignError(prepared, campaigns);
   const locked = busy || readingColors || query.loading || !view?.writable;
 
+  function previewSource(slot: Slot) {
+    if (platform === 'Android') return undefined;
+    const asset = draft?.pack.assets[slot];
+    return art[slot]?.url ?? (asset && view?.assetBaseUrl ? view.assetBaseUrl + asset.key : undefined);
+  }
+
   function edit(item: Campaign | null) {
     urls.current.forEach((url) => URL.revokeObjectURL(url));
     urls.current.clear();
     setDraft(item);
+    setPreview('Screens');
     setDomain('home');
     setArt({});
     setFeedback(null);
@@ -468,38 +477,69 @@ export default function AdminThemes() {
                 tabIndex={-1}
                 className="min-w-0 scroll-mt-24 space-y-4 self-start md:sticky md:top-20 md:max-h-[calc(100dvh-11rem)] md:overflow-y-auto lg:top-6 lg:max-h-[calc(100dvh-3rem)]"
               >
-                <div className="flex flex-wrap gap-2">
-                  {(['iOS', 'Android'] as const).map((os) => (
-                    <button
-                      type="button"
-                      key={os}
-                      aria-pressed={platform === os}
-                      className={`${adminSmallButton} aria-pressed:bg-profile-tint aria-pressed:text-profile`}
-                      onClick={() => setPlatform(os)}
-                    >
-                      {os}
-                    </button>
-                  ))}
+                <div className="flex flex-wrap justify-between gap-2">
+                  <div role="group" aria-label="Preview platform" className="flex gap-2">
+                    {(['iOS', 'Android'] as const).map((os) => (
+                      <button
+                        type="button"
+                        key={os}
+                        aria-pressed={platform === os}
+                        className={`${adminSmallButton} aria-pressed:bg-profile-tint aria-pressed:text-profile`}
+                        onClick={() => setPlatform(os)}
+                      >
+                        {os}
+                      </button>
+                    ))}
+                  </div>
+                  <div role="group" aria-label="Preview type" className="flex gap-2">
+                    {(['Screens', 'Splash'] as const).map((type) => (
+                      <button
+                        type="button"
+                        key={type}
+                        aria-pressed={preview === type}
+                        className={`${adminSmallButton} aria-pressed:bg-profile-tint aria-pressed:text-profile`}
+                        onClick={() => setPreview(type)}
+                      >
+                        {type}
+                      </button>
+                    ))}
+                  </div>
                 </div>
                 <p className={adminHint}>
                   {platform === 'Android' ? 'Bundled artwork only' : 'iOS artwork with bundled fallbacks'}
                 </p>
-                {MODES.map((mode) => (
-                  <Preview
-                    key={mode}
-                    mode={mode}
-                    domain={domain}
-                    onDomain={setDomain}
-                    pack={prepared.pack}
-                    platform={platform}
-                    launcher={launcher}
-                    source={(slot) => {
-                      if (platform === 'Android') return undefined;
-                      const asset = draft.pack.assets[slot];
-                      return art[slot]?.url ?? (asset && view.assetBaseUrl ? view.assetBaseUrl + asset.key : undefined);
-                    }}
-                  />
-                ))}
+                {preview === 'Splash' ? (
+                  <>
+                    <div className="grid grid-cols-2 gap-3">
+                      {MODES.map((mode) => (
+                        <SplashPreview
+                          key={mode}
+                          mode={mode}
+                          pack={prepared.pack}
+                          logo={previewSource('headerLogo') ?? previewSource('aboutMark')}
+                          decoration={previewSource('homeArt')}
+                        />
+                      ))}
+                    </div>
+                    <p className={adminHint}>
+                      The app uses the brand gradient, Home colors and motif automatically. iOS adds verified artwork
+                      when ready. The first screen shown by the operating system stays the same.
+                    </p>
+                  </>
+                ) : (
+                  MODES.map((mode) => (
+                    <Preview
+                      key={mode}
+                      mode={mode}
+                      domain={domain}
+                      onDomain={setDomain}
+                      pack={prepared.pack}
+                      platform={platform}
+                      launcher={launcher}
+                      source={previewSource}
+                    />
+                  ))
+                )}
                 {problem && (
                   <p className="text-sm text-down" role="alert">
                     {problem}
