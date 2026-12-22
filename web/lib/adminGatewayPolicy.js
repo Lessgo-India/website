@@ -94,6 +94,12 @@ export function isAllowedAdminRead(segments, params) {
   if (segments.length === 1) {
     const [resource] = segments;
     if (resource === "health") return hasOnlyParams(params, new Set());
+    if (resource === "insights") {
+      return (
+        hasOnlyParams(params, new Set(["days"])) &&
+        ["1", "7", "15", "30"].includes(params.get("days"))
+      );
+    }
     if (resource === "stats") {
       return (
         hasOnlyParams(params, new Set(["from", "to", "days"])) &&

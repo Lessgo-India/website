@@ -13,17 +13,17 @@ const PRESENTATION: Record<
   down: { label: 'Down', text: 'text-down', dot: 'bg-down', Icon: X, rank: 0 },
   unconfigured: {
     label: 'Not set',
-    text: 'text-ink-faint',
+    text: 'text-ink-muted',
     dot: 'bg-ink-faint',
     Icon: CircleSlash,
-    rank: 1,
+    rank: 2,
   },
   degraded: {
     label: 'Slow',
     text: 'text-warn',
     dot: 'bg-warn',
     Icon: AlertTriangle,
-    rank: 2,
+    rank: 1,
   },
   ok: { label: 'Healthy', text: 'text-ok', dot: 'bg-ok', Icon: Check, rank: 3 },
 };
@@ -33,33 +33,27 @@ export default function HealthRail({
   loading,
   error,
   focusService,
+  now,
 }: {
   health: HealthSnapshot | null;
   loading: boolean;
   error: string | null;
   focusService?: string | null;
+  now: number;
 }) {
   const announcement = useStatusChangeAnnouncement(health);
-  const [now, setNow] = useState(() => Date.now());
-  // Desktop is the real tool; on a phone the rail collapses to its summary pill
-  // so "is anything on fire" still fits above the fold.
-  const [mobileOpen, setMobileOpen] = useState(false);
-
-  // Keeps the "8s ago" label honest between manual refreshes without re-fetching.
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 5_000);
-    return () => clearInterval(id);
-  }, []);
+  const [mobileOpen, setMobileOpen] = useState(Boolean(focusService));
+  const hasHealth = !!health;
 
   useEffect(() => {
-    if (!health || !focusService) return;
-    setMobileOpen(true);
-    window.requestAnimationFrame(() => {
+    if (!hasHealth || !focusService) return;
+    const frame = window.requestAnimationFrame(() => {
       const row = document.getElementById(`health-service-${focusService}`);
-      row?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+      row?.scrollIntoView({ block: 'center' });
       row?.focus({ preventScroll: true });
     });
-  }, [focusService, health]);
+    return () => window.cancelAnimationFrame(frame);
+  }, [focusService, hasHealth]);
 
   const services = health
     ? [...health.services].sort(
@@ -68,13 +62,25 @@ export default function HealthRail({
           a.name.localeCompare(b.name),
       )
     : [];
+  const issues = services.filter((service) => service.status !== 'ok');
 
   return (
-    <section aria-labelledby="health-heading" className="rounded-xl border border-line bg-surface">
-      <header className="flex items-center justify-between gap-3 border-b border-line px-4 py-3">
-        <h2 id="health-heading" className="font-display text-sm font-bold text-ink">
-          Service health
-        </h2>
+    <section aria-labelledby="health-heading" className="rounded-lg border border-line bg-surface shadow-soft">
+      <header className="flex items-center justify-between gap-2 px-4 py-2 xl:pt-4">
+        <div className="min-w-0">
+          <h2 id="health-heading" className="font-display text-base font-bold text-ink">
+            Service health
+          </h2>
+          {!mobileOpen && issues.length > 0 ? (
+            <p className="flex flex-wrap items-center gap-x-1.5 text-xs xl:hidden">
+              <span className="break-all font-mono">{issues[0].name}</span>
+              <span className={`font-semibold ${PRESENTATION[issues[0].status].text}`}>
+                {PRESENTATION[issues[0].status].label}
+              </span>
+              {issues.length > 1 ? <span>+ {issues.length - 1} more</span> : null}
+            </p>
+          ) : null}
+        </div>
         <div className="flex items-center gap-2">
           {loading && !health ? (
             <Loader2 className="h-4 w-4 animate-spin text-ink-faint" aria-hidden="true" />
@@ -86,7 +92,7 @@ export default function HealthRail({
             onClick={() => setMobileOpen((open) => !open)}
             aria-expanded={mobileOpen}
             aria-controls="health-list"
-            className="-mr-2 inline-flex h-9 w-9 items-center justify-center rounded-full text-ink-muted lg:hidden"
+            className="-mr-2 inline-flex h-11 w-11 items-center justify-center rounded-full text-ink-muted xl:hidden"
           >
             <span className="sr-only">
               {mobileOpen ? 'Hide service list' : 'Show service list'}
@@ -99,18 +105,25 @@ export default function HealthRail({
         </div>
       </header>
 
-        {/* Announces transitions only. A refresh that changed nothing stays silent. */}
+      {/* Announces transitions only. A refresh that changed nothing stays silent. */}
       <p aria-live="polite" className="sr-only">
         {announcement}
       </p>
 
       {error ? (
         <p role="alert" className="px-4 py-3 text-sm text-down">
-          {error}
+          {health ? 'Could not refresh health. Showing the last check. ' : null}{error}
         </p>
       ) : null}
 
-      <div id="health-list" className={mobileOpen ? '' : 'hidden lg:block'}>
+      <div id="health-list" className={mobileOpen ? '' : 'hidden xl:block'}>
+        {services.length > 0 ? (
+          <div aria-hidden="true" className="flex gap-1 px-4 pb-3 pt-1">
+            {services.map((service) => (
+              <span key={service.name} className={`h-1.5 flex-1 rounded-full ${PRESENTATION[service.status].dot}`} />
+            ))}
+          </div>
+        ) : null}
         <ul className="divide-y divide-line">
           {services.map((service) => (
             <HealthRow
@@ -128,14 +141,14 @@ export default function HealthRail({
             : null}
         </ul>
 
-        <footer className="border-t border-line px-4 py-2.5 text-xs text-ink-faint">
+        <footer className="border-t border-line px-4 py-3 text-xs text-ink-muted">
           {health ? (
             <>
               Checked {formatAgo(health.checkedAt, now)} ·{' '}
               <span className="font-mono">{formatIstTime(health.checkedAt)}</span>
             </>
           ) : (
-            'Waiting for the first check…'
+            loading ? 'Checking services…' : 'No health check available'
           )}
         </footer>
       </div>
@@ -145,13 +158,14 @@ export default function HealthRail({
 
 function Summary({ health }: { health: HealthSnapshot | null }) {
   if (!health) return null;
-  const { ok, total, down, degraded } = health.summary;
-  const allWell = down === 0 && degraded === 0;
+  const { ok, total, down } = health.summary;
+  if (!total) return <span className="text-xs text-ink-muted">No services</span>;
+  const allWell = ok === total;
 
   return (
     <span
       className={`rounded-full px-2.5 py-1 text-xs font-semibold ${
-        allWell ? 'bg-ok-tint text-ok' : 'bg-down-tint text-down'
+        allWell ? 'bg-ok-tint text-ok' : down ? 'bg-down-tint text-down' : 'bg-warn-tint text-warn'
       }`}
     >
       {allWell ? `All ${total} healthy` : `${ok}/${total} healthy`}
@@ -172,16 +186,16 @@ function HealthRow({
     <li
       id={`health-service-${service.name}`}
       tabIndex={-1}
-      className={`flex items-center gap-3 px-4 py-2.5 ${focused ? 'bg-profile-tint ring-1 ring-inset ring-profile' : ''}`}
+      className={`flex items-center gap-2 px-4 py-2.5 ${focused ? 'bg-profile-tint ring-1 ring-inset ring-profile' : ''}`}
     >
       <span className={`h-2 w-2 shrink-0 rounded-full ${dot}`} aria-hidden="true" />
-      <span className="min-w-0 flex-1 truncate font-mono text-[0.8rem] text-ink">
+      <span className="min-w-0 flex-1 break-words font-mono text-xs text-ink">
         {service.name}
       </span>
-      <span className="shrink-0 font-mono text-[0.7rem] tabular-nums text-ink-faint">
+      <span className="shrink-0 font-mono text-[0.7rem] tabular-nums text-ink-muted">
         {formatLatency(service.latencyMs)}
       </span>
-      <span className={`inline-flex shrink-0 items-center gap-1 text-[0.7rem] font-semibold ${text}`}>
+      <span title={service.detail ?? undefined} className={`inline-flex shrink-0 items-center gap-1 text-[0.7rem] font-semibold ${text}`}>
         <Icon className="h-3 w-3" aria-hidden="true" />
         {label}
       </span>
