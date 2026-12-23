@@ -637,15 +637,35 @@ export function isValidAdminPutBody(segments, body) {
         Number.isSafeInteger(item.startsAt) && Number.isSafeInteger(item.endsAt) &&
         (item.countries === "worldwide" || Array.isArray(item.countries)) &&
         isPlainObject(item.pack) &&
-        (item.pack.launcherIcon === undefined
-          ? exactKeys(item.pack, ["motif", "light", "dark", "assets"])
-          : exactKeys(item.pack, ["motif", "light", "dark", "assets", "launcherIcon"]) &&
-            typeof item.pack.launcherIcon === "string" &&
-            /^[a-z][a-z0-9_]{0,31}$/.test(item.pack.launcherIcon)),
+        exactKeys(item.pack, [
+          "motif", "light", "dark", "assets",
+          ...(item.pack.launcherIcon === undefined ? [] : ["launcherIcon"]),
+          ...(item.pack.event === undefined ? [] : ["event"]),
+        ]) &&
+        (item.pack.launcherIcon === undefined ||
+          (typeof item.pack.launcherIcon === "string" &&
+            /^[a-z][a-z0-9_]{0,31}$/.test(item.pack.launcherIcon))) &&
+        (item.pack.event === undefined || validCampaignEvent(item.pack.event)),
       );
   }
   if (kind === "flight-rings") return validFlightRingsInput(body);
   return false;
+}
+
+/** A campaign's Home banner, event type and stored cover (never a URL). */
+function validCampaignEvent(event) {
+  return (
+    isPlainObject(event) &&
+    hasAllowedExactKeys(event, ["type", "emoji", "title", "subtitle", "cover"]) &&
+    validString(event.type, 1, 24) &&
+    validString(event.emoji, 1, 16) &&
+    validString(event.title, 1, 40) &&
+    (event.subtitle === undefined || validString(event.subtitle, 1, 60)) &&
+    isPlainObject(event.cover) &&
+    exactKeys(event.cover, ["key", "sha256", "bytes", "width", "height"]) &&
+    typeof event.cover.key === "string" &&
+    /^theme-assets\/[a-f0-9-]{36}\.jpg$/.test(event.cover.key)
+  );
 }
 
 export function isAllowedAdminDelete(segments) {

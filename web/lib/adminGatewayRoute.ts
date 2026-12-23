@@ -105,6 +105,8 @@ async function readJsonBody(
 }
 
 const PARTNER_LOGO_MAX_BYTES = 10 * 1024 * 1024;
+/** PNG marks, and the JPEG event cover the editor prepares. */
+const THEME_ASSET_TYPES = new Set(["image/png", "image/jpeg"]);
 const PARTNER_LOGO_TYPES = new Set([
   "image/jpeg",
   "image/png",
@@ -160,10 +162,10 @@ async function readImageBody(
     };
   }
   const file = entries[0][1];
-  if (theme ? file.type !== "image/png" : !PARTNER_LOGO_TYPES.has(file.type.toLowerCase())) {
+  if (theme ? !THEME_ASSET_TYPES.has(file.type) : !PARTNER_LOGO_TYPES.has(file.type.toLowerCase())) {
     return {
       response: reply(415, {
-        message: theme ? "Theme artwork must be a PNG." : "Partner logo must be a JPG, PNG or WebP image.",
+        message: theme ? "Theme artwork must be a PNG, or a JPEG event cover." : "Partner logo must be a JPG, PNG or WebP image.",
       }),
     };
   }

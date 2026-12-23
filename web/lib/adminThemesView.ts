@@ -1,4 +1,4 @@
-import type { Accent, Campaign, Colors, Domain, Mode, Motif, Pack, ScreenShades, Slot } from './adminThemesApi';
+import type { Accent, Campaign, CampaignEvent, Colors, Domain, Mode, Motif, Pack, ScreenShades, Slot } from './adminThemesApi';
 
 export const DOMAINS = ['home', 'groups', 'split', 'updates', 'profile'] as const;
 export const MODES = ['light', 'dark'] as const;
@@ -56,6 +56,34 @@ export function newCampaign(id: string, now: number): Campaign {
       motif: 'stars',
     },
   };
+}
+
+/** The gateway's limits; the event service caps a custom type at 24. */
+export const EVENT_LIMITS = { type: 24, emoji: 16, title: 40, subtitle: 60 } as const;
+
+export function newCampaignEvent(name: string, motif: Motif): CampaignEvent {
+  const type = name.trim().slice(0, EVENT_LIMITS.type).trim();
+  const title = `Plan your ${type || 'celebration'}`;
+  return { type, emoji: MOTIFS[motif] || MOTIFS.confetti, title: title.slice(0, EVENT_LIMITS.title) };
+}
+
+/** Published copy: trimmed, and without an empty subtitle. */
+export function trimmedEvent({ type, emoji, title, subtitle, cover }: CampaignEvent): CampaignEvent {
+  const line = subtitle?.trim();
+  return { type: type.trim(), emoji: emoji.trim(), title: title.trim(), ...(line && { subtitle: line }), ...(cover && { cover }) };
+}
+
+export function eventError(event: CampaignEvent | undefined, hasCover: boolean): string | null {
+  if (!event) return null;
+  const { type, emoji, title } = trimmedEvent(event);
+  if (!type) return 'Name the event type, or turn off the event banner.';
+  if (type.startsWith('__')) return 'Choose another event type name.';
+  if (!/\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(emoji) || /[\p{L}\s]/u.test(emoji)) {
+    return 'Choose an emoji for the event type.';
+  }
+  if (!title) return 'Enter a banner title.';
+  if (!hasCover) return 'Add an event cover, or turn off the event banner.';
+  return null;
 }
 
 const MIN_CONTRAST = 4.5;
@@ -185,6 +213,12 @@ function readableText(text: string, surfaces: string[]): string {
     else low = middle + 1;
   }
   return mix(low);
+}
+
+/** Brand stops as the app uses them behind white text. */
+export function readableBrand([first, second, third]: Colors['brand']): Colors['brand'] {
+  const readable = (color: string) => readableText(color, ['#FFFFFF']);
+  return [readable(first), readable(second), readable(third)];
 }
 
 export function readablePack(pack: Pack): Pack {

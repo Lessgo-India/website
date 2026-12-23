@@ -37,6 +37,20 @@ test("themes accept only the optional launcher key, never preview data or an art
     assert.equal(valid({ launcherIcon }), false);
   }
   assert.equal(valid({ launcherIcon: "christmas", preview: "preview" }), false);
+
+  const cover = {
+    key: "theme-assets/33333333-3333-4333-8333-333333333333.jpg",
+    sha256: "c".repeat(64), bytes: 1000, width: 1200, height: 675,
+  };
+  const event = { type: "Christmas", emoji: "🎄", title: "Plan your Christmas", cover };
+  assert.equal(valid({ event }), true);
+  assert.equal(valid({ event: { ...event, subtitle: "Tap to start" }, launcherIcon: "christmas" }), true);
+  for (const change of [
+    { type: "x".repeat(25) }, { title: "" }, { cover: undefined }, { url: "https://example.org" },
+    { cover: { ...cover, key: "https://example.org/cover.jpg" } }, { cover: { ...cover, url: "x" } },
+  ]) {
+    assert.equal(valid({ event: { ...event, ...change } }), false);
+  }
 });
 
 test("allows only known admin reads and their documented query parameters", () => {

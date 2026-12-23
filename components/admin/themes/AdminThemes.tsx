@@ -35,6 +35,7 @@ import {
   BASE,
   campaignError,
   DOMAINS,
+  eventError,
   MODES,
   MOTIFS,
   newCampaign,
@@ -43,9 +44,11 @@ import {
   SLOT_NAMES,
   SLOTS,
   tabContrast,
+  trimmedEvent,
 } from '@web/lib/adminThemesView';
 import { COUNTRY_OPTIONS } from '@web/lib/countries';
 import { newIdempotencyKey } from '@web/lib/partner/idempotency';
+import { CampaignEventEditor, EventBannerPreview } from './CampaignEventEditor';
 import { ColorFiles, ShadeEditor } from './ThemeColorControls';
 import { LauncherIconPicker } from './LauncherIconPicker';
 import { SplashPreview } from './SplashPreview';
@@ -69,8 +72,9 @@ export default function AdminThemes() {
   const view = query.data;
   const [draft, setDraft] = useState<Campaign | null>(null);
   const [art, setArt] = useState<LocalArt>({});
+  const [cover, setCover] = useState<{ file: File; url: string } | null>(null);
   const [domain, setDomain] = useState<Domain>('home');
-  const [readingColors, setReadingColors] = useState(false);
+  const [readingFile, setReadingFile] = useState(false);
   const [busy, setBusy] = useState(false);
   const [conflict, setConflict] = useState(false);
   const [confirm, setConfirm] = useState<'publish' | 'remove' | null>(null);
@@ -96,8 +100,13 @@ export default function AdminThemes() {
   const launcher = icons.find((icon) => icon.key === draft?.pack.launcherIcon);
   const problem = draft?.pack.launcherIcon && !launcher
     ? 'This launcher icon is no longer available. Choose another icon or select No seasonal icon.'
-    : prepared && campaignError(prepared, campaigns);
-  const locked = busy || readingColors || query.loading || !view?.writable;
+    : prepared &&
+      (campaignError(prepared, campaigns) ??
+        eventError(prepared.pack.event, !!(cover || prepared.pack.event?.cover)));
+  const savedCover = draft?.pack.event?.cover;
+  const coverUrl =
+    cover?.url ?? (savedCover && view?.assetBaseUrl ? view.assetBaseUrl + savedCover.key : undefined);
+  const locked = busy || readingFile || query.loading || !view?.writable;
 
   function previewSource(slot: Slot) {
     const assets = draft?.pack.assets;
@@ -123,8 +132,19 @@ export default function AdminThemes() {
     setPreview('Screens');
     setDomain('home');
     setArt({});
+    setCover(null);
     setFeedback(null);
     setConflict(false);
+  }
+
+  function changeCover(file: File | null) {
+    if (cover) {
+      URL.revokeObjectURL(cover.url);
+      urls.current.delete(cover.url);
+    }
+    const url = file && URL.createObjectURL(file);
+    if (url) urls.current.add(url);
+    setCover(file && url ? { file, url } : null);
   }
 
   function changeArt(slot: Slot, file: File | null) {
@@ -165,7 +185,14 @@ export default function AdminThemes() {
           const local = art[slot];
           if (local) assets[slot] = await uploadThemeAsset(local.file);
         }
-        next.push({ ...prepared, name: prepared.name.trim(), pack: { ...prepared.pack, assets } });
+        const pack = { ...prepared.pack, assets };
+        if (pack.event) {
+          pack.event = trimmedEvent({
+            ...pack.event,
+            ...(cover && { cover: await uploadThemeAsset(cover.file) }),
+          });
+        }
+        next.push({ ...prepared, name: prepared.name.trim(), pack });
       }
       const saved = await publishAdminThemes(view.etag, next);
       query.setData(() => saved);
@@ -277,6 +304,11 @@ export default function AdminThemes() {
                     <p className={adminHint}>
                       {utc(item.startsAt).replace('T', ' ')} to {utc(item.endsAt).replace('T', ' ')} UTC
                     </p>
+                    {item.pack.event && (
+                      <p className={adminHint}>
+                        Event banner: {item.pack.event.emoji} {item.pack.event.type}
+                      </p>
+                    )}
                     {item.pack.launcherIcon && (
                       <p className={adminHint}>
                         Launcher icon: {icons.find((icon) => icon.key === item.pack.launcherIcon)?.label ?? 'Unavailable'}
@@ -423,12 +455,29 @@ export default function AdminThemes() {
                     setDraft({ ...draft, pack });
                   }}
                 />
+                <CampaignEventEditor
+                  pack={draft.pack}
+                  name={draft.name}
+                  coverUrl={coverUrl}
+                  canUpload={!!view.assetBaseUrl}
+                  onPreparing={setReadingFile}
+                  onCover={changeCover}
+                  onChange={(event) => {
+                    const pack = { ...draft.pack };
+                    if (event) pack.event = event;
+                    else {
+                      delete pack.event;
+                      changeCover(null);
+                    }
+                    setDraft({ ...draft, pack });
+                  }}
+                />
                 <PaletteEditor
                   pack={draft.pack}
                   prepared={prepared.pack}
                   domain={domain}
                   onDomain={setDomain}
-                  onReading={setReadingColors}
+                  onReading={setReadingFile}
                   onChange={(pack) => setDraft({ ...draft, pack })}
                 />
                 <section className={`${adminCard} space-y-3 p-4`}>
@@ -539,18 +588,21 @@ export default function AdminThemes() {
                     </p>
                   </>
                 ) : (
-                  MODES.map((mode) => (
-                    <Preview
-                      key={mode}
-                      mode={mode}
-                      domain={domain}
-                      onDomain={setDomain}
-                      pack={prepared.pack}
-                      platform={platform}
-                      launcher={launcher}
-                      source={previewSource}
-                    />
-                  ))
+                  <>
+                    <EventBannerPreview pack={prepared.pack} coverUrl={coverUrl} />
+                    {MODES.map((mode) => (
+                      <Preview
+                        key={mode}
+                        mode={mode}
+                        domain={domain}
+                        onDomain={setDomain}
+                        pack={prepared.pack}
+                        platform={platform}
+                        launcher={launcher}
+                        source={previewSource}
+                      />
+                    ))}
+                  </>
                 )}
                 {problem && (
                   <p className="text-sm text-down" role="alert">
@@ -588,7 +640,7 @@ export default function AdminThemes() {
                   <button
                     type="button"
                     className={adminSecondaryButton}
-                    disabled={busy || readingColors}
+                    disabled={busy || readingFile}
                     onClick={() => edit(null)}
                   >
                     Discard draft
