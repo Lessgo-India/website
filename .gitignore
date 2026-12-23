@@ -24,6 +24,7 @@ dist-ssr
 
 # Next.js build output
 .next
+next-env.d.ts
 out
 playwright-report
 test-results
