@@ -74,6 +74,27 @@ test("allows only known admin reads and their documented query parameters", () =
   assert.equal(isAllowedAdminRead(["reports", id], new URLSearchParams()), true);
 });
 
+test("insights are read-only and require exactly one supported window", () => {
+  const read = (query) =>
+    isAllowedAdminRead(["insights"], new URLSearchParams(query));
+  for (const days of [1, 7, 15, 30]) {
+    assert.equal(read(`days=${days}`), true);
+  }
+  for (const query of [
+    "", "days=", "days=0", "days=2", "days=31", "days=07", "days=7.0",
+    "days=7&days=7", "days=7&source=sentry", "from=2026-01-01",
+  ]) {
+    assert.equal(read(query), false, query);
+  }
+  assert.equal(
+    isAllowedAdminRead(["insights", "sentry"], new URLSearchParams("days=7")),
+    false,
+  );
+  for (const write of [isAllowedAdminPost, isAllowedAdminPut, isAllowedAdminPatch, isAllowedAdminDelete]) {
+    assert.equal(write(["insights"]), false);
+  }
+});
+
 test("allows only documented notification campaign reads", () => {
   assert.equal(
     isAllowedAdminRead(

@@ -124,7 +124,7 @@ export default function AdminShell({ children }: { children: ReactNode }) {
       </aside>
 
       <div className="min-w-0">
-        <header className="admin-safe-top sticky top-0 z-40 flex items-center gap-3 border-b border-line bg-surface/95 px-4 py-3 backdrop-blur lg:hidden">
+        <header className="admin-safe-top sticky top-0 z-40 flex items-center gap-3 border-b border-line bg-surface px-4 py-3 lg:hidden">
           <Image
             src="/admin-icon.png"
             alt=""
@@ -211,7 +211,7 @@ export default function AdminShell({ children }: { children: ReactNode }) {
 
       <nav
         aria-label="Admin sections"
-        className={`admin-bottom-nav fixed inset-x-0 bottom-0 z-50 grid border-t border-line bg-surface/95 px-2 pt-2 backdrop-blur max-[480px]:grid-cols-4 lg:hidden ${
+        className={`admin-bottom-nav fixed inset-x-0 bottom-0 z-50 grid border-t border-line bg-surface px-2 pt-2 max-[480px]:grid-cols-4 lg:hidden ${
           BOTTOM_NAV_COLUMNS[NAVIGATION.length] ?? 'grid-cols-7'
         }`}
       >

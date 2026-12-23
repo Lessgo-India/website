@@ -8,8 +8,8 @@ The Lessgo website. It does four jobs:
    drive app installs.
 2. **Web client** — shareable event deep links (`/e/:id`) so an invited guest can
    RSVP in a browser without installing the app.
-3. **Admin portal** — an authenticated operations dashboard with production
-   health, aggregate metrics, and Bug House triage. Its **Partners** section
+3. **Admin portal** — an authenticated operations dashboard with service
+   health, product activity, platform insights and Bug House triage. Its **Partners** section
    (`/admin/partners`, dummy data for now) onboards merchants — their category
    decides the partner type: in-store, online checkout code or bookings via
    the partner's API — issues their logins (user ID + one-time temporary
@@ -156,7 +156,7 @@ gateway, this website, and mobile last. Feedback and feature requests share
 the report queue and alerts but have a Feedback tag and no app logs.
 The website never receives the gateway admin key in browser code;
 its route handler keeps that credential server-side and
-allowlists only the current dashboard and Bug House operations.
+allowlists only documented admin operations.
 
 ### Smart app download link
 
@@ -548,6 +548,41 @@ Dummy mode applies the same rules to the demo data: Brew Bros' Indiranagar and
 HSR outlets have counter-staff logins, so their removal points to Team, while
 Whitefield can go (its online advances are refunded); removing Strike Zone's
 Lower Parel outlet leaves UPI advances to refund.
+
+## Admin → Operations
+
+`/admin` → **Overview** puts service health and Lessgo product activity alongside
+four independent reports:
+
+| Source | Metrics |
+| --- | --- |
+| Sentry | Error events and distinct issues |
+| Cloudflare | HTTP requests, cache hit rate, 5xx responses and data served |
+| Google Play Console | User-perceived crash and ANR rates from Android vitals |
+| Firebase Analytics (GA4) | Active users, new users and sessions. GA4 new users are not Lessgo account signups. |
+
+The 1/7/15/30-day selector changes both the rolling product window and the
+requested report window. Each source shows its own coverage and check time:
+completed days can differ by time zone, and Play may publish crash and ANR
+rates for different days. Gaps in daily charts are not zeroes. **Refresh**
+requests a new snapshot on demand; the gateway can reuse readings for up to
+five minutes. Service health and **All time** are independent of the window.
+
+The browser makes one authenticated `GET /api/admin/gateway/insights?days=7`
+request for the reports. The [admin policy](web/lib/adminGatewayPolicy.js)
+requires exactly one `days` value from the selector and forwards the read to
+`GET /admin/insights?days=7`. Configure providers on **gateway-service** only;
+no provider credentials or additional public environment variables belong in
+this site. Only links to the providers' HTTPS consoles open outside the site.
+
+An unconfigured source, an empty report and a failed request are shown
+separately from service health. An older gateway without this endpoint still
+serves the rest of Operations. After a failed refresh, only a snapshot for the
+same window can remain visible, with a warning.
+
+Run `npm run test:admin-policy` for the authenticated route and query rules.
+After `npm run build`, `npm run test:admin-e2e -- --grep operations` exercises
+the overview with local Playwright fixtures, without live provider access.
 
 ## 🛫 Admin → Flights
 

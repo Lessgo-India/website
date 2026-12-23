@@ -33,6 +33,21 @@ test("rejects requests without an admin session", async () => {
   assert.equal(calls.length, 0);
 });
 
+test("forwards the selected insights window only for an authenticated admin", async () => {
+  const read = (query) => route.GET(
+    new Request(`http://local/api/admin/gateway/insights?${query}`),
+    context("insights"),
+  );
+  const response = await read("days=15");
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(calls, [["insights", "?days=15", session]]);
+  assert.equal((await read("days=7&days=30")).status, 404);
+  session = null;
+  assert.equal((await read("days=7")).status, 401);
+  assert.equal(calls.length, 1);
+});
+
 test("forwards only documented paginated list and lazy detail reads", async () => {
   const list = await route.GET(
     new Request(

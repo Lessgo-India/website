@@ -1,6 +1,8 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
 import { readFile } from "node:fs/promises";
 import type { AdminBugSummary } from "../web/lib/adminApi";
+import type { WindowDays } from "../web/lib/adminFormat";
+import type { AdminInsights } from "../web/lib/adminInsightsApi";
 import type { Campaign, LauncherIcon } from "../web/lib/adminThemesApi";
 import type {
   AdminFlightInput,
@@ -84,7 +86,7 @@ async function mockAdminApi(page: Page): Promise<void> {
   };
   mockStates.set(page, state);
   await page.route("**/api/admin/**", async (route) => {
-    const path = new URL(route.request().url()).pathname;
+    const { pathname: path, searchParams } = new URL(route.request().url());
     state.requestCounts[path] = (state.requestCounts[path] ?? 0) + 1;
     if (path === "/api/admin/session") {
       const authorizedAtStart =
@@ -149,7 +151,7 @@ async function mockAdminApi(page: Page): Promise<void> {
     }
     if (path.endsWith("/gateway/health")) {
       return respond(route, {
-        checkedAt: now,
+        checkedAt: new Date(Date.now() - 45_000).toISOString(),
         summary: { total: 9, ok: 8, degraded: 1, down: 0 },
         services: [
           "gateway",
@@ -170,7 +172,14 @@ async function mockAdminApi(page: Page): Promise<void> {
         })),
       });
     }
-    if (path.endsWith("/gateway/stats")) return respond(route, adminStats());
+    if (path.endsWith("/gateway/insights")) {
+      const days = Number(searchParams.get("days"));
+      if (days === 1 || days === 7 || days === 15 || days === 30) {
+        return respond(route, adminInsights(days));
+      }
+      return respond(route, { message: "Invalid insights window" }, 400);
+    }
+    if (path.endsWith("/gateway/stats")) return respond(route, adminStats(searchParams));
     if (path.endsWith("/gateway/trends")) return respond(route, trends());
     if (path.endsWith(`/gateway/bugs/${bugId}`)) {
       return respond(route, { ...bugSummary(), logs: "sanitized log line" });
@@ -337,6 +346,9 @@ for (const viewport of [
       page.getByRole("heading", { name: "Operations" }),
     ).toBeVisible();
     await expect(page.getByText("Service health")).toBeVisible();
+    await expect(page.getByText("4 of 4 reporting")).toBeVisible();
+    await expect(page.getByText("New signups", { exact: true })).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
     await expect
       .poll(() =>
         page.evaluate(
@@ -356,6 +368,24 @@ for (const viewport of [
       path: testInfo.outputPath(`admin-${viewport.name}.png`),
       fullPage: true,
     });
+    await page.screenshot({ path: testInfo.outputPath(`overview-${viewport.name}.png`) });
+    if (viewport.name === "phone") {
+      const nav = await page.getByRole("navigation", { name: "Admin sections" }).boundingBox();
+      for (const label of ["Error events", "HTTP requests", "User-perceived crash rate", "Active users"]) {
+        const metric = await page.getByText(label, { exact: true }).boundingBox();
+        expect(metric!.y + metric!.height).toBeLessThan(nav!.y);
+      }
+      // Capture the whole grid without placing the fixed PWA navigation over a card.
+      const grid = await page.getByRole("region", { name: "Platform insights" }).boundingBox();
+      await page.setViewportSize({
+        width: viewport.width,
+        height: Math.ceil(grid!.y + grid!.height + nav!.height + 16),
+      });
+      await page.screenshot({ path: testInfo.outputPath("insights-phone.png") });
+      await page.getByRole("button", { name: "Switch to light theme" }).click();
+      await page.mouse.move(0, 0);
+      await page.screenshot({ path: testInfo.outputPath("insights-phone-light.png"), animations: "disabled" });
+    }
   });
 }
 
@@ -716,23 +746,185 @@ test("operations data refreshes only on demand", async ({ page }) => {
     "/api/admin/gateway/health",
     "/api/admin/gateway/stats",
     "/api/admin/gateway/trends",
+    "/api/admin/gateway/insights",
   ];
   await expect
     .poll(() => dataPaths.map((path) => state.requestCounts[path] ?? 0))
-    .toEqual([1, 1, 1]);
+    .toEqual([1, 1, 1, 1]);
 
   await page.evaluate(() =>
     window.dispatchEvent(new Event("admin:reconnect")),
   );
   await page.waitForTimeout(250);
   expect(dataPaths.map((path) => state.requestCounts[path] ?? 0)).toEqual([
-    1, 1, 1,
+    1, 1, 1, 1,
   ]);
 
   await page.getByTitle("Refresh operations").click();
   await expect
     .poll(() => dataPaths.map((path) => state.requestCounts[path] ?? 0))
-    .toEqual([2, 2, 2]);
+    .toEqual([2, 2, 2, 2]);
+});
+
+test("operations shows real units, daily samples and official console links", async ({ page }) => {
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    if (["xhr", "fetch"].includes(request.resourceType())) requests.push(request.url());
+  });
+  await page.goto("/admin");
+  const insights = page.getByRole("region", { name: "Platform insights" });
+  const sentry = insights.getByRole("article", { name: "Sentry" });
+  await expect(sentry.getByText("36", { exact: true })).toBeVisible();
+  await expect(sentry.getByRole("img", { name: /Daily Error events: .*: 3, .*: 8,/ })).toBeVisible();
+  const edge = insights.getByRole("article", { name: "Cloudflare" });
+  await expect(edge).toContainText("1,60,420");
+  await expect(edge).toContainText("84.7%");
+  await expect(edge).toContainText("12.8 GB");
+  await expect(edge.getByRole("img", { name: /Daily 5xx responses/ })).toBeVisible();
+  const play = insights.getByRole("article", { name: "Google Play" });
+  await expect(play).toContainText("0.18%");
+  await expect(play).toContainText("Crash 2026-12-19, ANR 2026-12-18 PT");
+  const firebase = insights.getByRole("article", { name: "Firebase" });
+  await expect(firebase).toContainText("1,284");
+  await expect(firebase.getByText("New users")).toBeVisible();
+  await expect(page.getByText("New signups")).toBeVisible();
+  await expect(firebase).toContainText("Asia/Kolkata");
+  await expect(insights.getByRole("link")).toHaveCount(4);
+  await expect(sentry.getByRole("link")).toHaveAttribute("href", "https://sentry.io/organizations/example/issues/");
+  await expect(sentry.getByRole("link")).toHaveAttribute("rel", "noopener noreferrer");
+  expect(requests.every((url) => new URL(url).origin === new URL(page.url()).origin)).toBe(true);
+});
+
+test("operations changes both windows without relabelling older results", async ({ page }) => {
+  const queries: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/admin/gateway/insights") queries.push(url.search);
+  });
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/gateway/insights?days=15", async (route) => {
+    await pending;
+    await respond(route, adminInsights(15));
+  });
+  await page.goto("/admin");
+  const sentry = page.getByRole("article", { name: "Sentry" });
+  await expect(sentry).toContainText("2026-12-15 to 2026-12-21 UTC");
+  const statsRequest = page.waitForRequest("**/gateway/stats?*");
+  await page.getByRole("radio", { name: "Last 15 days" }).click();
+  const params = new URL((await statsRequest).url()).searchParams;
+  expect(Date.parse(params.get("to")!) - Date.parse(params.get("from")!)).toBe(15 * 86_400_000);
+  await expect(page.getByText("Loading insights…")).toBeVisible();
+  await expect(sentry).toHaveCount(0);
+  await expect(page.getByText("8/9 healthy")).toBeVisible();
+  release();
+  await expect(sentry).toContainText("2026-12-07 to 2026-12-21 UTC");
+  await page.getByRole("tab", { name: "All time" }).click();
+  await expect(sentry).toBeHidden();
+  await expect(page.getByRole("radiogroup", { name: "Timeframe" })).toBeHidden();
+  await expect(page.getByRole("heading", { name: "Ratios" })).toBeVisible();
+  await page.getByRole("tab", { name: "All time" }).press("ArrowLeft");
+  await expect(sentry).toBeVisible();
+  await page.reload();
+  await expect(sentry).toContainText("2026-12-07 to 2026-12-21 UTC");
+  expect(queries).toEqual(["?days=7", "?days=15", "?days=15"]);
+  await page.getByTitle("Refresh operations").click();
+  await expect.poll(() => queries).toEqual(["?days=7", "?days=15", "?days=15", "?days=15"]);
+  await page.getByRole("radio", { name: "Last 24 hours" }).click();
+  await expect(sentry).toContainText("2026-12-21 to 2026-12-21 UTC");
+  await expect(sentry.getByRole("img")).toHaveCount(0);
+});
+
+test("operations keeps zero, missing samples and provider failures distinct", async ({ page }, testInfo) => {
+  const data = adminInsights(7);
+  const { sentry, cloudflare, googlePlay, firebase } = data.sources;
+  sentry.metrics = [{
+    label: "Error events", value: 0, unit: "count",
+    series: [{ date: "2026-12-19", value: 0 }, { date: "2026-12-21", value: 0 }],
+  }];
+  sentry.consoleUrl = "https://sentry.io.example.org/";
+  data.sources.cloudflare = { ...cloudflare, status: "unconfigured", metrics: [], checkedAt: null,
+    consoleUrl: "https://someone@dash.cloudflare.com/" };
+  data.sources.googlePlay = { ...googlePlay, status: "empty", metrics: [],
+    consoleUrl: "https://play.google.com/store/apps" };
+  data.sources.firebase = { ...firebase, status: "unavailable", metrics: [],
+    message: "Analytics timed out.", consoleUrl: "http://analytics.google.com/" };
+  await page.route("**/gateway/insights?*", (route) => respond(route, data));
+  await page.goto("/admin");
+  const insights = page.getByRole("region", { name: "Platform insights" });
+  await expect(insights.getByText("1 of 4 reporting")).toBeVisible();
+  await expect(insights.getByText("0", { exact: true })).toBeVisible();
+  await expect(insights.getByRole("img")).toHaveAccessibleName("Daily Error events: 19 Dec: 0, 21 Dec: 0");
+  await expect(insights.getByText("Not configured")).toBeVisible();
+  await expect(insights.getByText("No data")).toBeVisible();
+  await expect(insights.getByText("Unavailable")).toBeVisible();
+  await expect(insights.getByText("Analytics timed out.")).toBeVisible();
+  await expect(insights.getByRole("link")).toHaveCount(0);
+  await expect(page.getByText("8/9 healthy")).toBeVisible();
+  await expect(page.getByText("New events", { exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("mixed-sources.png") });
+});
+
+test("operations isolates absent and malformed sources without hiding valid metrics", async ({ page }) => {
+  const data = adminInsights(7);
+  const { sentry, cloudflare, googlePlay } = data.sources;
+  cloudflare.metrics[0].value = Number.NaN;
+  googlePlay.metrics[0].value = 0.004;
+  await page.route("**/gateway/insights?*", (route) =>
+    respond(route, { ...data, sources: { sentry, cloudflare, googlePlay } }),
+  );
+  await page.goto("/admin");
+  const insights = page.getByRole("region", { name: "Platform insights" });
+  await expect(insights.getByText("2 of 4 reporting")).toBeVisible();
+  await expect(insights.getByText("<0.01%")).toBeVisible();
+  await expect(insights.getByText("Not reported")).toBeVisible();
+  await expect(insights.getByText(/invalid data for this source/)).toBeVisible();
+  await expect(insights.getByRole("article", { name: "Sentry" })).toBeVisible();
+});
+
+test("operations keeps unconfigured integrations compact on a phone", async ({ page }) => {
+  const data = adminInsights(7);
+  for (const source of Object.values(data.sources)) {
+    Object.assign(source, { status: "unconfigured", metrics: [], checkedAt: null, consoleUrl: null });
+  }
+  await page.route("**/gateway/insights?*", (route) => respond(route, data));
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/admin");
+  const summary = page.getByText("Not configured: Sentry, Cloudflare, Google Play, Firebase");
+  await expect(summary).toBeVisible();
+  await expect(page.getByText("New signups", { exact: true })).toBeInViewport();
+  const picker = await page.getByRole("radiogroup").boundingBox();
+  const refresh = await page.getByTitle("Refresh operations").boundingBox();
+  expect(refresh!.y).toBeLessThan(picker!.y + picker!.height);
+  await summary.click();
+  await expect(page.getByText("Not configured", { exact: true })).toHaveCount(4);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+});
+
+test("operations works without insights and retains only same-window data on retry", async ({ page }) => {
+  let status = 404;
+  await page.route("**/gateway/insights?*", (route) =>
+    respond(route, status === 200 ? adminInsights(7) : { message: "Unavailable" }, status),
+  );
+  await page.goto("/admin");
+  await expect(page.getByText(/Platform insights are unavailable/)).toBeVisible();
+  await expect(page.getByText("8/9 healthy")).toBeVisible();
+  await expect(page.getByText("New events", { exact: true })).toBeVisible();
+  status = 200;
+  await page.getByTitle("Refresh operations").click();
+  const sentry = page.getByRole("article", { name: "Sentry" });
+  await expect(sentry).toBeVisible();
+  status = 503;
+  await page.getByTitle("Refresh operations").click();
+  await expect(page.getByText(/Could not refresh insights/)).toBeVisible();
+  await expect(sentry).toBeVisible();
+  await page.getByRole("radio", { name: "Last 30 days" }).click();
+  await expect(page.getByText(/Platform insights are unavailable/)).toBeVisible();
+  await expect(sentry).toBeHidden();
+  status = 401;
+  await page.getByTitle("Refresh operations").click();
+  await expect(page.getByRole("heading", { name: "Lessgo admin" })).toBeVisible();
+  await expect(page.getByText("New events", { exact: true })).toBeHidden();
 });
 
 test("active campaigns refresh only on demand", async ({ page }) => {
@@ -1378,10 +1570,68 @@ function trends() {
   };
 }
 
-function adminStats() {
+function adminInsights(days: WindowDays): AdminInsights & { sources: Required<AdminInsights["sources"]> } {
+  const checkedAt = new Date(Date.now() - 120_000).toISOString();
+  const date = (ago: number) => new Date(Date.UTC(2026, 11, 22 - ago)).toISOString().slice(0, 10);
+  const daily = (values: number[], delay = 1) => days === 7
+    ? values.map((value, i) => ({ date: date(values.length - i - 1 + delay), value }))
+    : undefined;
+  const period = `${date(days)} to ${date(1)}`;
+  const source = {
+    status: "ok", checkedAt, message: null,
+    period: `${period} UTC`,
+  } as const;
   return {
-    generatedAt: now,
-    window: { from: now, to: now, days: 7 },
+    generatedAt: new Date().toISOString(),
+    days,
+    sources: {
+      sentry: {
+        ...source,
+        consoleUrl: "https://sentry.io/organizations/example/issues/",
+        metrics: [
+          { label: "Error events", value: 36, unit: "count", series: daily([3, 8, 6, 2, 11, 5, 1]) },
+          { label: "Distinct issues", value: 6, unit: "count", series: daily([2, 3, 2, 1, 4, 3, 1]) },
+        ],
+      },
+      cloudflare: {
+        ...source,
+        consoleUrl: "https://dash.cloudflare.com/?to=/:account/:zone/analytics/traffic",
+        metrics: [
+          { label: "HTTP requests", value: 160_420, unit: "count", series: daily([16820, 22800, 19520, 24860, 26240, 21780, 28400]) },
+          { label: "Cache hit rate", value: 84.7, unit: "percent", series: daily([80.7, 82.4, 85.2, 87.7, 84.9, 86.1, 86.5]) },
+          { label: "5xx responses", value: 23, unit: "count", series: daily([3, 5, 1, 0, 9, 3, 2]) },
+          { label: "Data served", value: 12_800_000_000, unit: "bytes", series: daily([1.3, 1.92, 1.58, 1.97, 2.08, 1.71, 2.24].map((gb) => gb * 1e9)) },
+        ],
+      },
+      googlePlay: {
+        ...source,
+        consoleUrl: "https://play.google.com/console/",
+        period: `Crash ${date(3)}, ANR ${date(4)} PT`,
+        metrics: [
+          { label: "User-perceived crash rate", value: 0.18, unit: "percent", series: daily([0.23, 0.16, 0.31, 0.28, 0.22, 0.15, 0.18], 3) },
+          { label: "User-perceived ANR rate", value: 0.04, unit: "percent", series: daily([0.06, 0.04, 0.03, 0.04, 0.05, 0.03, 0.04], 4) },
+        ],
+      },
+      firebase: {
+        ...source,
+        consoleUrl: "https://analytics.google.com/analytics/web/#/p123/reports/intelligenthome",
+        period: `${period} Asia/Kolkata`,
+        metrics: [
+          { label: "Active users", value: 1284, unit: "count", series: daily([248, 286, 232, 314, 386, 324, 458]) },
+          { label: "New users", value: 317, unit: "count", series: daily([37, 48, 52, 38, 62, 33, 47]) },
+          { label: "Sessions", value: 4250, unit: "count", series: daily([468, 564, 492, 617, 703, 602, 804]) },
+        ],
+      },
+    },
+  };
+}
+
+function adminStats(params: URLSearchParams) {
+  const from = params.get("from")!;
+  const to = params.get("to")!;
+  return {
+    generatedAt: new Date(Date.now() - 45_000).toISOString(),
+    window: { from, to, days: (Date.parse(to) - Date.parse(from)) / 86_400_000 },
     users: {
       total: 1_482,
       active: 1_370,

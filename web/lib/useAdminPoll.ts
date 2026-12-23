@@ -8,19 +8,17 @@ interface AdminResourceState<T> {
   loading: boolean;
 }
 
+const pending = { data: null, error: null, loading: true };
+
 /**
  * Loads an admin resource once and exposes an explicit refresh action.
- * Previous data is kept while a refresh is in flight.
+ * Keep the last snapshot on refresh, but never under a different window.
  */
 export function useAdminResource<T>(
   fetcher: () => Promise<T>,
   key: string,
 ): AdminResourceState<T> & { refresh: () => void } {
-  const [state, setState] = useState<AdminResourceState<T>>({
-    data: null,
-    error: null,
-    loading: true,
-  });
+  const [state, setState] = useState<AdminResourceState<T> & { key: string }>({ key, ...pending });
   const fetcherRef = useRef(fetcher);
   const refreshRef = useRef<() => void>(() => undefined);
   useEffect(() => {
@@ -41,14 +39,17 @@ export function useAdminResource<T>(
         return;
       }
       inFlight = true;
-      setState((previous) => ({ ...previous, error: null, loading: true }));
+      setState((previous) => ({
+        key, ...pending, data: previous.key === key ? previous.data : null,
+      }));
       try {
         const data = await fetcherRef.current();
-        if (!cancelled) setState({ data, error: null, loading: false });
+        if (!cancelled) setState({ key, data, error: null, loading: false });
       } catch (error) {
         if (!cancelled) {
           const unauthorized = (error as { status?: number })?.status === 401;
           setState((previous) => ({
+            key,
             data: unauthorized ? null : previous.data,
             loading: false,
             error: (error as Error)?.message ?? 'Request failed.',
@@ -73,5 +74,5 @@ export function useAdminResource<T>(
     };
   }, [key]);
 
-  return { ...state, refresh };
+  return { ...(state.key === key ? state : pending), refresh };
 }
