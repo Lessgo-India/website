@@ -490,7 +490,7 @@ test("forwards exact partner mutations, including bodiless approval as Next deli
   assert.equal(calls.length, 3);
 });
 
-test("forwards only the theme catalog and a single small, same-origin PNG", async () => {
+test("forwards only the theme catalog and single small, same-origin PNG or JPEG artwork", async () => {
   const base = "http://local/api/admin/gateway/themes";
   const put = (body) => route.PUT(new Request(base, {
     method: "PUT", headers: { ...sameOrigin, "content-type": "application/json" },
@@ -506,11 +506,13 @@ test("forwards only the theme catalog and a single small, same-origin PNG", asyn
   assert.equal((await route.GET(new Request(`${base}?country=IN`), context("themes"))).status, 404);
   assert.equal((await put(update)).status, 200);
   assert.equal((await put({ ...update, flight: true })).status, 400);
-  assert.equal((await upload("image/jpeg", 128)).status, 415);
+  assert.equal((await upload("image/webp", 128)).status, 415);
+  assert.equal((await upload("image/gif", 128)).status, 415);
   assert.equal((await upload("image/png", 524289)).status, 413);
   assert.equal((await upload("image/png", 128, { origin: "https://other.invalid" })).status, 403);
   assert.equal((await upload("image/png", 128)).status, 200);
-  assert.deepEqual(calls.map(([path]) => path), ["themes", "themes", "themes/assets"]);
+  assert.equal((await upload("image/jpeg", 128)).status, 200);
+  assert.deepEqual(calls.map(([path]) => path), ["themes", "themes", "themes/assets", "themes/assets"]);
   assert.equal(calls[2][3].formData.get("file").size, 128);
 });
 

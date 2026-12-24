@@ -466,6 +466,75 @@ test("seasonal themes preview, preserve drafts, and require explicit publication
   await expect.poll(() => state.themes[0].enabled).toBe(false);
 });
 
+test("a campaign's event banner crops its cover, previews, publishes and clears", async ({ page }) => {
+  const state = mockStates.get(page)!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/admin/themes");
+  await page.getByRole("button", { name: "New campaign" }).click();
+  await page.getByLabel("Campaign name").fill("Christmas");
+  await page.getByLabel("Worldwide").check();
+  await page.getByLabel("Bundled motif").selectOption("snow");
+  await page.getByLabel("Invite people to plan an event for this campaign").check();
+  await expect(page.getByLabel("Event type")).toHaveValue("Christmas");
+  await expect(page.getByLabel("Banner title")).toHaveValue("Plan your Christmas");
+  const publishButton = page.getByRole("button", { name: "Publish campaign" });
+  await expect(page.getByText("Add an event cover, or turn off the event banner.")).toBeVisible();
+  await expect(publishButton).toBeDisabled();
+  await page.getByRole("button", { name: "Use 🎄" }).click();
+  await page.getByLabel("Banner subtitle (optional)").fill("Start with a festive cover ");
+
+  const cover = page.getByLabel("Event cover", { exact: true });
+  await cover.setInputFiles({ name: "notes.jpg", mimeType: "image/jpeg", buffer: Buffer.from("not a photo") });
+  await expect(page.getByText("That file could not be read.", { exact: false })).toBeVisible();
+  const portrait = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1600;
+    canvas.height = 2000;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = "#0b5d3b";
+    context.fillRect(0, 0, 1600, 2000);
+    context.fillStyle = "#c62828";
+    context.fillRect(0, 900, 1600, 200);
+    return canvas.toDataURL("image/png").split(",")[1];
+  });
+  await cover.setInputFiles({ name: "tree.png", mimeType: "image/png", buffer: Buffer.from(portrait, "base64") });
+  const preview = page.getByLabel("Event banner preview");
+  await expect(preview.locator('img[src^="blob:"]')).toHaveCount(2);
+  await expect(preview).toContainText("Plan your Christmas");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+
+  let uploaded: Buffer | null = null;
+  const stored = {
+    key: "theme-assets/33333333-3333-4333-8333-333333333333.jpg",
+    sha256: "c".repeat(64), width: 1200, height: 675, bytes: 12000,
+  };
+  await page.route("**/api/admin/gateway/themes/assets", (route) => {
+    uploaded = route.request().postDataBuffer();
+    return route.fulfill({ json: stored });
+  });
+  const publish = async () => {
+    await publishButton.click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Publish" }).click();
+  };
+  await publish();
+  await expect(page.getByText("Event banner: 🎄 Christmas")).toBeVisible();
+  expect(state.themes[0].pack.event).toEqual({
+    type: "Christmas", emoji: "🎄", title: "Plan your Christmas", subtitle: "Start with a festive cover", cover: stored,
+  });
+  const body = uploaded!.toString("latin1");
+  expect(body).toContain("Content-Type: image/jpeg");
+  const jpeg = Buffer.from(body.slice(body.indexOf("\r\n\r\n") + 4, body.lastIndexOf("\r\n--")), "latin1");
+  expect(jpeg.length).toBeLessThanOrEqual(512 * 1024);
+  // The baseline (or progressive) frame header holds height, then width.
+  const frame = jpeg.findIndex((byte, i) => byte === 0xff && (jpeg[i + 1] === 0xc0 || jpeg[i + 1] === 0xc2));
+  expect([jpeg.readUInt16BE(frame + 7), jpeg.readUInt16BE(frame + 5)]).toEqual([1200, 675]);
+
+  await page.getByRole("button", { name: "Edit Christmas" }).click();
+  await page.getByLabel("Invite people to plan an event for this campaign").uncheck();
+  await publish();
+  await expect.poll(() => state.themes[0].pack).not.toHaveProperty("event");
+});
+
 test("splash previews follow the draft in both modes without changing the theme or uploading art", async ({ page }) => {
   const state = mockStates.get(page)!;
   await page.setViewportSize({ width: 320, height: 680 });

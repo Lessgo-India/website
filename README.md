@@ -662,6 +662,15 @@ mode. `npm run test:admin-policy` covers the allowlist and the page's rules
    with an unrestricted 100% rollout for the environment's default ring.
    If the app hasn't confirmed an eligible theme in time, it launches with
    its standard cover rather than waiting. Choose **Screens** to return.
+   **Event banner** (optional) invites people to plan an event for the
+   campaign. Set the event type (such as Christmas, up to 24 characters), an
+   emoji, the banner text and a cover photo. Any JPG, PNG or WebP works: the
+   browser crops it to 16:9 at 1200 × 675. In the app an animated banner about
+   half an event card tall appears above Live Events; tapping it opens Create
+   Event with that cover and type, and the type is listed first in the event
+   editors. It appears and disappears with the campaign and the `custom_theme`
+   flight, on iOS and Android. Events already created keep their type and cover.
+   Older app versions ignore it.
 5. **Publish campaign** uploads changed art and saves the schedule. Production
    requires confirmation. A concurrent edit reloads the published schedule;
    review it before keeping your draft. A failed publish leaves the previous

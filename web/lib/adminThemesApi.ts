@@ -33,9 +33,19 @@ export interface LauncherIcon {
   minVersion: { ios: string; android: string };
   preview: { ios: string; iosDark: string; android: string };
 }
+/** The campaign's Home banner, event type and Create Event cover. */
+export interface CampaignEvent {
+  type: string;
+  emoji: string;
+  title: string;
+  subtitle?: string;
+  /** Required to publish; missing only while a new cover is being chosen. */
+  cover?: ThemeAsset;
+}
 export type Pack = Record<Mode, Colors> & {
   motif: Motif;
   launcherIcon?: string;
+  event?: CampaignEvent;
   assets: Partial<Record<Slot, ThemeAsset>>;
 };
 export interface Campaign {
