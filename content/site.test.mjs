@@ -10,6 +10,8 @@ import { isInternalToolPath } from '../web/lib/internalRoutes.ts';
 const appDirectory = resolve(dirname(fileURLToPath(import.meta.url)), '../app');
 const footerExcludedPaths = new Set(['/me', '/onboarding']);
 const redirectedPagePaths = new Set(['/privacy']);
+// The design catalogue is its own site, design.lessgo.in (see proxy.ts).
+const standaloneSitePaths = new Set(['/design']);
 
 function collectPageFiles(directory) {
   return readdirSync(directory, { withFileTypes: true }).flatMap((entry) => {
@@ -31,7 +33,9 @@ function staticPublicPath(pageFile) {
   const path = segments.length > 0 ? `/${segments.join('/')}` : '/';
   // The admin console and partner portal are internal tools, not site pages.
   if (isInternalToolPath(path)) return null;
-  return footerExcludedPaths.has(path) || redirectedPagePaths.has(path) ? null : path;
+  return [footerExcludedPaths, redirectedPagePaths, standaloneSitePaths].some((paths) => paths.has(path))
+    ? null
+    : path;
 }
 
 const publicPagePaths = collectPageFiles(appDirectory)

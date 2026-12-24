@@ -1,4 +1,9 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { readFile } from "node:fs/promises";
+import type { AdminBugSummary } from "../web/lib/adminApi";
+import type { WindowDays } from "../web/lib/adminFormat";
+import type { AdminInsights } from "../web/lib/adminInsightsApi";
+import type { Campaign, LauncherIcon } from "../web/lib/adminThemesApi";
 import type {
   AdminFlightInput,
   AdminFlightsView,
@@ -16,6 +21,7 @@ interface AdminMockState {
   expiresAt: number;
   sessionDelayMs: number;
   activeSessions: Array<Record<string, unknown>>;
+  bug: AdminBugSummary;
   userReport: UserReportMock;
   campaignState: string;
   requestCounts: Record<string, number>;
@@ -23,6 +29,8 @@ interface AdminMockState {
   flights: AdminFlightsView;
   flightSaves: Array<{ key: string; body: AdminFlightInput }>;
   flightChecks: string[];
+  themes: Campaign[];
+  launcherIcons: LauncherIcon[];
 }
 
 interface UserReportMock extends Record<string, unknown> {
@@ -66,16 +74,19 @@ async function mockAdminApi(page: Page): Promise<void> {
         current: false,
       },
     ],
+    bug: bugSummary(),
     userReport: userReport(),
     campaignState: "completed",
     requestCounts: {},
     flights: flightsView(),
     flightSaves: [],
     flightChecks: [],
+    themes: [],
+    launcherIcons: [],
   };
   mockStates.set(page, state);
   await page.route("**/api/admin/**", async (route) => {
-    const path = new URL(route.request().url()).pathname;
+    const { pathname: path, searchParams } = new URL(route.request().url());
     state.requestCounts[path] = (state.requestCounts[path] ?? 0) + 1;
     if (path === "/api/admin/session") {
       const authorizedAtStart =
@@ -140,7 +151,7 @@ async function mockAdminApi(page: Page): Promise<void> {
     }
     if (path.endsWith("/gateway/health")) {
       return respond(route, {
-        checkedAt: now,
+        checkedAt: new Date(Date.now() - 45_000).toISOString(),
         summary: { total: 9, ok: 8, degraded: 1, down: 0 },
         services: [
           "gateway",
@@ -161,14 +172,21 @@ async function mockAdminApi(page: Page): Promise<void> {
         })),
       });
     }
-    if (path.endsWith("/gateway/stats")) return respond(route, adminStats());
+    if (path.endsWith("/gateway/insights")) {
+      const days = Number(searchParams.get("days"));
+      if (days === 1 || days === 7 || days === 15 || days === 30) {
+        return respond(route, adminInsights(days));
+      }
+      return respond(route, { message: "Invalid insights window" }, 400);
+    }
+    if (path.endsWith("/gateway/stats")) return respond(route, adminStats(searchParams));
     if (path.endsWith("/gateway/trends")) return respond(route, trends());
     if (path.endsWith(`/gateway/bugs/${bugId}`)) {
       return respond(route, { ...bugSummary(), logs: "sanitized log line" });
     }
     if (path.endsWith("/gateway/bugs")) {
       return respond(route, {
-        items: [bugSummary()],
+        items: [state.bug],
         page: 1,
         pageSize: 20,
         total: 1,
@@ -243,6 +261,23 @@ async function mockAdminApi(page: Page): Promise<void> {
         nextCursor: null,
       });
     }
+    if (path.endsWith("/gateway/themes")) {
+      if (route.request().method() === "PUT") {
+        const { etag, catalog } = route.request().postDataJSON();
+        if (etag !== state.flights.etag) return respond(route, { message: "Changed" }, 409);
+        state.themes = catalog.campaigns;
+        state.flights.etag += "-theme";
+      }
+      return respond(route, {
+        ...state.flights,
+        environment: "production",
+        assetBaseUrl: "https://lessgo.blob.core.windows.net/lessgocontainer/",
+        bundledLogoDigests: ["a".repeat(64)],
+        flight: { ...state.flights.flights[0], key: "custom_theme", enabled: false },
+        launcherIcons: state.launcherIcons,
+        catalog: { schemaVersion: 1, campaigns: state.themes },
+      });
+    }
     if (path.endsWith("/gateway/flights/check")) {
       state.flightChecks.push(new URL(route.request().url()).search);
       return respond(route, {
@@ -311,6 +346,9 @@ for (const viewport of [
       page.getByRole("heading", { name: "Operations" }),
     ).toBeVisible();
     await expect(page.getByText("Service health")).toBeVisible();
+    await expect(page.getByText("4 of 4 reporting")).toBeVisible();
+    await expect(page.getByText("New signups", { exact: true })).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
     await expect
       .poll(() =>
         page.evaluate(
@@ -330,8 +368,413 @@ for (const viewport of [
       path: testInfo.outputPath(`admin-${viewport.name}.png`),
       fullPage: true,
     });
+    await page.screenshot({ path: testInfo.outputPath(`overview-${viewport.name}.png`) });
+    if (viewport.name === "phone") {
+      const nav = await page.getByRole("navigation", { name: "Admin sections" }).boundingBox();
+      for (const label of ["Error events", "HTTP requests", "User-perceived crash rate", "Active users"]) {
+        const metric = await page.getByText(label, { exact: true }).boundingBox();
+        expect(metric!.y + metric!.height).toBeLessThan(nav!.y);
+      }
+      // Capture the whole grid without placing the fixed PWA navigation over a card.
+      const grid = await page.getByRole("region", { name: "Platform insights" }).boundingBox();
+      await page.setViewportSize({
+        width: viewport.width,
+        height: Math.ceil(grid!.y + grid!.height + nav!.height + 16),
+      });
+      await page.screenshot({ path: testInfo.outputPath("insights-phone.png") });
+      await page.getByRole("button", { name: "Switch to light theme" }).click();
+      await page.mouse.move(0, 0);
+      await page.screenshot({ path: testInfo.outputPath("insights-phone-light.png"), animations: "disabled" });
+    }
   });
 }
+
+test("Themes stays reachable in a short sidebar and readable on a narrow phone", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 360 });
+  await page.goto("/admin/flights");
+  const themes = page.getByRole("link", { name: "Themes", exact: true });
+  await themes.scrollIntoViewIfNeeded();
+  await expect(themes).toBeInViewport({ ratio: 1 });
+  await themes.click();
+  await expect(page.getByRole("heading", { name: "Themes" })).toBeVisible();
+
+  await page.setViewportSize({ width: 320, height: 568 });
+  await expect(themes).toHaveAttribute("aria-current", "page");
+  await expect(themes).toBeInViewport({ ratio: 1 });
+  expect(await themes.locator("span").evaluate((el) => el.scrollWidth <= el.clientWidth)).toBe(true);
+});
+
+test("the theme preview is beside the editor on a laptop and one tap away on a phone", async ({ page }) => {
+  await page.setViewportSize({ width: 1100, height: 768 });
+  await page.goto("/admin/themes");
+  await page.getByRole("button", { name: "New campaign" }).click();
+  const name = page.getByLabel("Campaign name");
+  await name.fill("Winter");
+  const preview = page.getByLabel("Day preview");
+  await expect(preview).toBeInViewport({ ratio: 1 });
+  const field = await name.boundingBox();
+  expect((await preview.boundingBox())!.x).toBeGreaterThan(field!.x + field!.width);
+
+  await page.setViewportSize({ width: 360, height: 740 });
+  await page.getByRole("link", { name: "Jump to preview" }).click();
+  await expect(preview).toBeInViewport({ ratio: 1 });
+  await expect(name).toHaveValue("Winter");
+  const discard = page.getByRole("button", { name: "Discard draft" });
+  await discard.scrollIntoViewIfNeeded();
+  await expect(discard).toBeInViewport();
+  await discard.click({ trial: true });
+});
+
+test("seasonal themes preview, preserve drafts, and require explicit publication", async ({ page }) => {
+  const state = mockStates.get(page)!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/admin/themes");
+  await page.getByRole("button", { name: "New campaign" }).click();
+  await page.getByLabel("Campaign name").fill("Diwali");
+  await page.getByLabel("Add country").selectOption("IN");
+  await page.getByLabel("Bundled motif").selectOption("lights");
+  await page.getByLabel("Gradient stop 3").fill("#dfe7f2");
+  await page.getByRole("button", { name: "Night", exact: true }).click();
+  await page.getByLabel("Gradient stop 3").fill("#ffffff");
+  await expect(page.getByRole("button", { name: "Publish campaign" })).toBeEnabled();
+  await expect(page.getByLabel("Day preview")).toBeVisible();
+  await expect(page.getByLabel("Night preview")).toBeVisible();
+  await page.getByRole("button", { name: "Android" }).click();
+  await expect(page.getByText("Bundled artwork only")).toBeVisible();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(state.themes).toHaveLength(0);
+  state.flights.etag = "another-edit";
+  const publish = async () => {
+    await page.getByRole("button", { name: "Publish campaign" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Publish" }).click();
+  };
+  await publish();
+  await expect(page.getByLabel("Campaign name")).toHaveValue("Diwali");
+  await page.getByRole("button", { name: "Keep my draft" }).click();
+  await publish();
+  await expect(page.getByRole("button", { name: "Copy Diwali" })).toBeVisible();
+  expect(state.themes[0]).toMatchObject({ countries: ["IN"], pack: { motif: "lights" } });
+  expect(state.themes[0].pack.light.brand[2]).toBe("#dfe7f2");
+  expect(state.themes[0].pack.dark.brand[2]).toBe("#ffffff");
+  await page.getByRole("button", { name: "Copy Diwali" }).click();
+  await expect(page.getByText(/overlaps Diwali/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Publish campaign" })).toBeDisabled();
+  await page.getByRole("button", { name: "Discard draft" }).click();
+  await page.getByRole("button", { name: "Edit Diwali" }).click();
+  await page.getByLabel("Enabled").uncheck();
+  await publish();
+  await expect.poll(() => state.themes[0].enabled).toBe(false);
+});
+
+test("a campaign's event banner crops its cover, previews, publishes and clears", async ({ page }) => {
+  const state = mockStates.get(page)!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/admin/themes");
+  await page.getByRole("button", { name: "New campaign" }).click();
+  await page.getByLabel("Campaign name").fill("Christmas");
+  await page.getByLabel("Worldwide").check();
+  await page.getByLabel("Bundled motif").selectOption("snow");
+  await page.getByLabel("Invite people to plan an event for this campaign").check();
+  await expect(page.getByLabel("Event type")).toHaveValue("Christmas");
+  await expect(page.getByLabel("Banner title")).toHaveValue("Plan your Christmas");
+  const publishButton = page.getByRole("button", { name: "Publish campaign" });
+  await expect(page.getByText("Add an event cover, or turn off the event banner.")).toBeVisible();
+  await expect(publishButton).toBeDisabled();
+  await page.getByRole("button", { name: "Use 🎄" }).click();
+  await page.getByLabel("Banner subtitle (optional)").fill("Start with a festive cover ");
+
+  const cover = page.getByLabel("Event cover", { exact: true });
+  await cover.setInputFiles({ name: "notes.jpg", mimeType: "image/jpeg", buffer: Buffer.from("not a photo") });
+  await expect(page.getByText("That file could not be read.", { exact: false })).toBeVisible();
+  const portrait = await page.evaluate(() => {
+    const canvas = document.createElement("canvas");
+    canvas.width = 1600;
+    canvas.height = 2000;
+    const context = canvas.getContext("2d")!;
+    context.fillStyle = "#0b5d3b";
+    context.fillRect(0, 0, 1600, 2000);
+    context.fillStyle = "#c62828";
+    context.fillRect(0, 900, 1600, 200);
+    return canvas.toDataURL("image/png").split(",")[1];
+  });
+  await cover.setInputFiles({ name: "tree.png", mimeType: "image/png", buffer: Buffer.from(portrait, "base64") });
+  const preview = page.getByLabel("Event banner preview");
+  await expect(preview.locator('img[src^="blob:"]')).toHaveCount(2);
+  await expect(preview).toContainText("Plan your Christmas");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+
+  let uploaded: Buffer | null = null;
+  const stored = {
+    key: "theme-assets/33333333-3333-4333-8333-333333333333.jpg",
+    sha256: "c".repeat(64), width: 1200, height: 675, bytes: 12000,
+  };
+  await page.route("**/api/admin/gateway/themes/assets", (route) => {
+    uploaded = route.request().postDataBuffer();
+    return route.fulfill({ json: stored });
+  });
+  const publish = async () => {
+    await publishButton.click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Publish" }).click();
+  };
+  await publish();
+  await expect(page.getByText("Event banner: 🎄 Christmas")).toBeVisible();
+  expect(state.themes[0].pack.event).toEqual({
+    type: "Christmas", emoji: "🎄", title: "Plan your Christmas", subtitle: "Start with a festive cover", cover: stored,
+  });
+  const body = uploaded!.toString("latin1");
+  expect(body).toContain("Content-Type: image/jpeg");
+  const jpeg = Buffer.from(body.slice(body.indexOf("\r\n\r\n") + 4, body.lastIndexOf("\r\n--")), "latin1");
+  expect(jpeg.length).toBeLessThanOrEqual(512 * 1024);
+  // The baseline (or progressive) frame header holds height, then width.
+  const frame = jpeg.findIndex((byte, i) => byte === 0xff && (jpeg[i + 1] === 0xc0 || jpeg[i + 1] === 0xc2));
+  expect([jpeg.readUInt16BE(frame + 7), jpeg.readUInt16BE(frame + 5)]).toEqual([1200, 675]);
+
+  await page.getByRole("button", { name: "Edit Christmas" }).click();
+  await page.getByLabel("Invite people to plan an event for this campaign").uncheck();
+  await publish();
+  await expect.poll(() => state.themes[0].pack).not.toHaveProperty("event");
+});
+
+test("splash previews follow the draft in both modes without changing the theme or uploading art", async ({ page }) => {
+  const state = mockStates.get(page)!;
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.goto("/admin/themes");
+  await page.getByRole("button", { name: "New campaign" }).click();
+  await page.getByLabel("Campaign name").fill("Festival");
+  await page.getByLabel("Worldwide").check();
+  await page.getByLabel("Gradient stop 1").fill("#b21929");
+  await page.getByLabel("Bundled motif").selectOption("snow");
+  await page.getByRole("button", { name: "Splash", exact: true }).click();
+  const day = page.getByRole("img", { name: "Day splash preview" });
+  const night = page.getByRole("img", { name: "Night splash preview" });
+  await expect(day).toHaveCSS("background-image", /178, 25, 41/);
+  await expect(night).not.toHaveCSS("background-image", /178, 25, 41/);
+  await expect(day).toContainText("❄");
+  await page.getByRole("button", { name: "Night", exact: true }).click();
+  await page.getByLabel("Gradient stop 3").fill("#42876a");
+  await expect(night).toHaveCSS("background-image", /66, 135, 106/);
+  await page.getByLabel("Bundled motif").selectOption("hearts");
+  await expect(night).toContainText("❤");
+  const file = { name: "mark.png", mimeType: "image/png", buffer: await readFile("public/admin/icon-192.png") };
+  await page.getByLabel("Header logo", { exact: true }).setInputFiles(file);
+  await page.getByLabel("Home decoration", { exact: true }).setInputFiles(file);
+  await expect(day.locator('img[src^="blob:"]')).toHaveCount(2);
+  await page.getByRole("button", { name: "Android", exact: true }).click();
+  await expect(day.locator('img[src^="blob:"]')).toHaveCount(0);
+  await expect(day).toContainText("❤");
+  await page.getByLabel("Bundled motif").selectOption("none");
+  await expect(day).not.toContainText("❤");
+  await expect(day).toHaveCSS("background-image", /178, 25, 41/);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.getByRole("button", { name: "Screens", exact: true }).click();
+  await expect(page.getByLabel("Day preview")).toBeVisible();
+  await expect(page.getByLabel("Campaign name")).toHaveValue("Festival");
+  expect(state.themes).toHaveLength(0);
+  expect(state.requestCounts["/api/admin/gateway/themes/assets"]).toBeUndefined();
+});
+
+test("Android previews a matching packaged in-app mark but not an unshipped replacement", async ({ page }) => {
+  const state = mockStates.get(page)!;
+  await page.goto("/admin/themes");
+  await page.getByRole("button", { name: "New campaign" }).click();
+  await page.getByLabel("Campaign name").fill("December");
+  await page.getByLabel("Worldwide").check();
+  await page.getByRole("button", { name: "Publish campaign" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Publish" }).click();
+  await expect.poll(() => state.themes.length).toBe(1);
+  state.themes[0].pack.assets.aboutMark = {
+    key: "theme-assets/11111111-1111-4111-8111-111111111111.png",
+    sha256: "a".repeat(64), width: 468, height: 468, bytes: 12000,
+  };
+  await page.route("https://lessgo.blob.core.windows.net/**", async (route) =>
+    route.fulfill({ contentType: "image/png", body: await readFile("public/admin/icon-192.png") }));
+  await page.reload();
+  await page.getByRole("button", { name: "Edit December" }).click();
+  await page.getByRole("button", { name: "Android", exact: true }).click();
+  await expect(page.getByRole("img", { name: "Header logo preview" }).first()).toHaveAttribute("src", /theme-assets/);
+  await page.getByRole("button", { name: "Splash", exact: true }).click();
+  const mark = page.getByRole("img", { name: "Day splash preview" }).locator('img[src*="theme-assets"]');
+  await expect(mark).toHaveCount(1);
+  await page.getByLabel("About icon", { exact: true }).setInputFiles({
+    name: "new.png", mimeType: "image/png", buffer: await readFile("public/admin/icon-192.png"),
+  });
+  await expect(mark).toHaveCount(0);
+  expect(state.requestCounts["/api/admin/gateway/themes/assets"]).toBeUndefined();
+});
+
+test("the theme launcher picker previews release artwork, persists one key, copies and clears it", async ({ page }) => {
+  const state = mockStates.get(page)!;
+  const [ios, iosDark, android] = await page.evaluate(() =>
+    ["red", "blue", "green"].map((color) => {
+      const canvas = document.createElement("canvas");
+      canvas.width = canvas.height = 4;
+      const context = canvas.getContext("2d")!;
+      context.fillStyle = color;
+      context.fillRect(0, 0, 4, 4);
+      return canvas.toDataURL();
+    }),
+  );
+  const icon = {
+    key: "lantern", label: "Lantern Festival", minVersion: { ios: "8.1.0", android: "8.2.0" },
+    preview: { ios, iosDark, android },
+  };
+  state.launcherIcons.push({ ...icon, key: "star", label: "Star" }, icon);
+  await page.setViewportSize({ width: 320, height: 680 });
+  await page.goto("/admin/themes");
+  await page.getByRole("button", { name: "New campaign" }).click();
+  await page.getByLabel("Campaign name").fill("Festival");
+  await page.getByLabel("Worldwide").check();
+  const none = page.getByRole("radio", { name: "No seasonal icon" });
+  const option = page.getByRole("radio", { name: icon.label });
+  await expect(none).toBeChecked();
+  await expect(page.getByRole("radio", { name: "Star" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Lantern Festival on iOS" })).toHaveAttribute("src", ios);
+  await expect(page.getByRole("img", { name: "Lantern Festival on Android" })).toHaveAttribute("src", android);
+  await option.check();
+  const day = page.getByLabel("Day preview").getByAltText("Launcher icon preview");
+  const night = page.getByLabel("Night preview").getByAltText("Launcher icon preview");
+  await expect(day).toHaveAttribute("src", ios);
+  await expect(night).toHaveAttribute("src", iosDark);
+  await page.getByRole("button", { name: "Android" }).click();
+  await expect(day).toHaveAttribute("src", android);
+  await expect(night).toHaveAttribute("src", android);
+  await expect(page.getByLabel("Day preview")).toContainText("8.2.0");
+  const pending = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download JSON" }).click();
+  const buffer = await readFile(await (await pending).path());
+  expect(JSON.parse(buffer.toString())).not.toHaveProperty("launcherIcon");
+  await page.getByLabel("Import JSON").setInputFiles({ name: "colors.json", mimeType: "application/json", buffer });
+  await expect(page.getByText(/Colors imported/)).toBeVisible();
+  await expect(option).toBeChecked();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  expect(state.themes).toHaveLength(0);
+  const publish = async () => {
+    await page.getByRole("button", { name: "Publish campaign" }).click();
+    await page.getByRole("alertdialog").getByRole("button", { name: "Publish" }).click();
+    await expect(page.getByRole("button", { name: "Edit Festival", exact: true })).toBeVisible();
+  };
+  await publish();
+  expect(state.themes[0].pack.launcherIcon).toBe(icon.key);
+  expect(JSON.stringify(state.themes)).not.toContain("data:image");
+  await page.getByRole("button", { name: "Copy Festival" }).click();
+  await expect(option).toBeChecked();
+  await page.getByRole("button", { name: "Discard draft" }).click();
+  await page.getByRole("button", { name: "Edit Festival" }).click();
+  await expect(option).toBeChecked();
+  await none.check();
+  await expect(day).toHaveCount(0);
+  await publish();
+  expect(state.themes[0].pack).not.toHaveProperty("launcherIcon");
+});
+
+test("theme previews and publication correct only low-contrast tab text", async ({ page }) => {
+  const state = mockStates.get(page)!;
+  await page.goto("/admin/themes");
+  await page.getByRole("button", { name: "New campaign" }).click();
+  await page.getByLabel("Campaign name").fill("Christmas");
+  await page.getByLabel("Worldwide").check();
+  const customize = page.getByLabel("Customize tab accents");
+  const fill = page.getByLabel("Fill", { exact: true });
+  const label = page.getByLabel("On fill", { exact: true });
+  const text = page.getByLabel("Text", { exact: true });
+  await customize.check();
+  await fill.fill("#ffffff");
+  await label.fill("#777777"); // 4.478:1 against white fails even though it rounds to 4.5.
+  await expect(label).toHaveValue("#767676");
+  await text.fill("#ffffff");
+  const dayText = await text.inputValue();
+  expect(dayText).not.toBe("#ffffff");
+  await expect(page.getByLabel("Day preview").getByRole("button", { name: "home", exact: true })).toHaveCSS("color", "rgb(118, 118, 118)");
+
+  await page.getByRole("button", { name: "Night", exact: true }).click();
+  await customize.check();
+  await fill.fill("#000000");
+  await label.fill("#ffffff");
+  await text.fill("#000000");
+  const nightText = await text.inputValue();
+  expect(nightText).not.toBe("#000000");
+  await page.getByRole("button", { name: "Publish campaign" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Publish" }).click();
+  await expect.poll(() => state.themes[0]?.pack).toMatchObject({
+    light: { accents: { home: { accent: "#ffffff", onAccent: "#767676", accentText: dayText } } },
+    dark: { accents: { home: { accent: "#000000", onAccent: "#ffffff", accentText: nightText } } },
+  });
+});
+
+test("a color file round-trips all screens without changing the campaign or publishing on import", async ({ page }) => {
+  const state = mockStates.get(page)!;
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/admin/themes");
+  await page.getByRole("button", { name: "New campaign" }).click();
+  await page.getByLabel("Campaign name").fill("Winter");
+  await page.getByLabel("Add country").selectOption("IN");
+  await page.getByLabel("Bundled motif").selectOption("snow");
+  const downloadColors = async () => {
+    const pending = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Download JSON" }).click();
+    const downloaded = await pending;
+    return JSON.parse(await readFile(await downloaded.path(), "utf8"));
+  };
+  const template = await downloadColors();
+  expect(Object.keys(template).sort()).toEqual(["dark", "light", "schemaVersion"]);
+  for (const mode of ["light", "dark"]) {
+    expect(Object.keys(template[mode].screens).sort()).toEqual(["groups", "home", "profile", "split", "updates"]);
+  }
+  template.light.brand[2] = "#ffffff";
+  template.light.screens.groups.bg = "#fff4e8";
+  template.light.screens.groups.accent = "#c8202f";
+  template.light.screens.groups.onAccent = "#c8202f";
+  template.dark.screens.profile.grad = ["#272138", "#201928"];
+  template.dark.screens.split.chipGlow = "#33997722";
+  const upload = (data: string) => page.getByLabel("Import JSON").setInputFiles({
+    name: "winter.json", mimeType: "application/json", buffer: Buffer.from(data),
+  });
+  await upload(JSON.stringify(template));
+  await expect(page.getByText(/Colors imported/)).toBeVisible();
+  expect(state.themes).toHaveLength(0);
+  await page.getByLabel("Tab", { exact: true }).selectOption("groups");
+  await expect(page.getByLabel("Day preview")).toHaveCSS("background-color", "rgb(255, 244, 232)");
+  await expect(page.getByLabel("Fill", { exact: true })).toHaveValue("#c8202f");
+  await expect(page.getByLabel("On fill", { exact: true })).not.toHaveValue("#c8202f");
+  await page.getByText("Screen shades", { exact: true }).click();
+  await page.getByLabel("Card surface", { exact: true }).fill("#fffafa");
+  const exported = await downloadColors();
+  expect(exported.light.screens.groups.surface).toBe("#fffafa");
+  expect(exported.dark.screens.profile.grad).toEqual(["#272138", "#201928"]);
+  expect(exported.dark.screens.split.chipGlow).toBe("#33997722");
+  await upload("{");
+  await expect(page.getByText(/Invalid JSON/)).toBeVisible();
+  await upload(" ".repeat(32769));
+  await expect(page.getByText(/up to 32 KiB/)).toBeVisible();
+  await upload(JSON.stringify({ ...template, enabled: true }));
+  await expect(page.getByText(/Unexpected.*enabled/)).toBeVisible();
+  await upload(JSON.stringify({ ...template, schemaVersion: 2 }));
+  await expect(page.getByText(/Unsupported schemaVersion/)).toBeVisible();
+  template.dark.screens.profile.bg = "#ffffff";
+  await upload(JSON.stringify(template));
+  await expect(page.getByText(/dark\.screens\.profile\.bg/)).toBeVisible();
+  template.dark.screens.profile.bg = "#141310";
+  template.dark.screens.profile.ink = "red";
+  await upload(JSON.stringify(template));
+  await expect(page.getByText(/dark\.screens\.profile\.ink/)).toBeVisible();
+  expect(await downloadColors()).toEqual(exported);
+  await page.getByRole("button", { name: "Publish campaign" }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Publish" }).click();
+  await expect.poll(() => state.themes[0]).toMatchObject({
+    name: "Winter", countries: ["IN"], enabled: true,
+    pack: {
+      motif: "snow", assets: {},
+      light: {
+        brand: exported.light.brand,
+        accents: { groups: { accent: "#c8202f", onAccent: exported.light.screens.groups.onAccent } },
+        shades: { groups: { bg: "#fff4e8", surface: "#fffafa" } },
+      },
+      dark: { shades: { split: { chipGlow: "#33997722" } } },
+    },
+  });
+  await page.getByRole("button", { name: "Edit Winter" }).click();
+  expect(await downloadColors()).toEqual(exported);
+});
 
 test("every admin route fits a phone viewport", async ({ page }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -341,6 +784,7 @@ test("every admin route fits a phone viewport", async ({ page }, testInfo) => {
     ["/admin/bugs", "Bug House"],
     ["/admin/notifications", "Notification Centre"],
     ["/admin/flights", "Flights"],
+    ["/admin/themes", "Themes"],
     ["/admin/settings", "Settings"],
   ] as const) {
     await page.goto(path);
@@ -371,23 +815,185 @@ test("operations data refreshes only on demand", async ({ page }) => {
     "/api/admin/gateway/health",
     "/api/admin/gateway/stats",
     "/api/admin/gateway/trends",
+    "/api/admin/gateway/insights",
   ];
   await expect
     .poll(() => dataPaths.map((path) => state.requestCounts[path] ?? 0))
-    .toEqual([1, 1, 1]);
+    .toEqual([1, 1, 1, 1]);
 
   await page.evaluate(() =>
     window.dispatchEvent(new Event("admin:reconnect")),
   );
   await page.waitForTimeout(250);
   expect(dataPaths.map((path) => state.requestCounts[path] ?? 0)).toEqual([
-    1, 1, 1,
+    1, 1, 1, 1,
   ]);
 
   await page.getByTitle("Refresh operations").click();
   await expect
     .poll(() => dataPaths.map((path) => state.requestCounts[path] ?? 0))
-    .toEqual([2, 2, 2]);
+    .toEqual([2, 2, 2, 2]);
+});
+
+test("operations shows real units, daily samples and official console links", async ({ page }) => {
+  const requests: string[] = [];
+  page.on("request", (request) => {
+    if (["xhr", "fetch"].includes(request.resourceType())) requests.push(request.url());
+  });
+  await page.goto("/admin");
+  const insights = page.getByRole("region", { name: "Platform insights" });
+  const sentry = insights.getByRole("article", { name: "Sentry" });
+  await expect(sentry.getByText("36", { exact: true })).toBeVisible();
+  await expect(sentry.getByRole("img", { name: /Daily Error events: .*: 3, .*: 8,/ })).toBeVisible();
+  const edge = insights.getByRole("article", { name: "Cloudflare" });
+  await expect(edge).toContainText("1,60,420");
+  await expect(edge).toContainText("84.7%");
+  await expect(edge).toContainText("12.8 GB");
+  await expect(edge.getByRole("img", { name: /Daily 5xx responses/ })).toBeVisible();
+  const play = insights.getByRole("article", { name: "Google Play" });
+  await expect(play).toContainText("0.18%");
+  await expect(play).toContainText("Crash 2026-12-19, ANR 2026-12-18 PT");
+  const firebase = insights.getByRole("article", { name: "Firebase" });
+  await expect(firebase).toContainText("1,284");
+  await expect(firebase.getByText("New users")).toBeVisible();
+  await expect(page.getByText("New signups")).toBeVisible();
+  await expect(firebase).toContainText("Asia/Kolkata");
+  await expect(insights.getByRole("link")).toHaveCount(4);
+  await expect(sentry.getByRole("link")).toHaveAttribute("href", "https://sentry.io/organizations/example/issues/");
+  await expect(sentry.getByRole("link")).toHaveAttribute("rel", "noopener noreferrer");
+  expect(requests.every((url) => new URL(url).origin === new URL(page.url()).origin)).toBe(true);
+});
+
+test("operations changes both windows without relabelling older results", async ({ page }) => {
+  const queries: string[] = [];
+  page.on("request", (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === "/api/admin/gateway/insights") queries.push(url.search);
+  });
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  await page.route("**/gateway/insights?days=15", async (route) => {
+    await pending;
+    await respond(route, adminInsights(15));
+  });
+  await page.goto("/admin");
+  const sentry = page.getByRole("article", { name: "Sentry" });
+  await expect(sentry).toContainText("2026-12-15 to 2026-12-21 UTC");
+  const statsRequest = page.waitForRequest("**/gateway/stats?*");
+  await page.getByRole("radio", { name: "Last 15 days" }).click();
+  const params = new URL((await statsRequest).url()).searchParams;
+  expect(Date.parse(params.get("to")!) - Date.parse(params.get("from")!)).toBe(15 * 86_400_000);
+  await expect(page.getByText("Loading insights…")).toBeVisible();
+  await expect(sentry).toHaveCount(0);
+  await expect(page.getByText("8/9 healthy")).toBeVisible();
+  release();
+  await expect(sentry).toContainText("2026-12-07 to 2026-12-21 UTC");
+  await page.getByRole("tab", { name: "All time" }).click();
+  await expect(sentry).toBeHidden();
+  await expect(page.getByRole("radiogroup", { name: "Timeframe" })).toBeHidden();
+  await expect(page.getByRole("heading", { name: "Ratios" })).toBeVisible();
+  await page.getByRole("tab", { name: "All time" }).press("ArrowLeft");
+  await expect(sentry).toBeVisible();
+  await page.reload();
+  await expect(sentry).toContainText("2026-12-07 to 2026-12-21 UTC");
+  expect(queries).toEqual(["?days=7", "?days=15", "?days=15"]);
+  await page.getByTitle("Refresh operations").click();
+  await expect.poll(() => queries).toEqual(["?days=7", "?days=15", "?days=15", "?days=15"]);
+  await page.getByRole("radio", { name: "Last 24 hours" }).click();
+  await expect(sentry).toContainText("2026-12-21 to 2026-12-21 UTC");
+  await expect(sentry.getByRole("img")).toHaveCount(0);
+});
+
+test("operations keeps zero, missing samples and provider failures distinct", async ({ page }, testInfo) => {
+  const data = adminInsights(7);
+  const { sentry, cloudflare, googlePlay, firebase } = data.sources;
+  sentry.metrics = [{
+    label: "Error events", value: 0, unit: "count",
+    series: [{ date: "2026-12-19", value: 0 }, { date: "2026-12-21", value: 0 }],
+  }];
+  sentry.consoleUrl = "https://sentry.io.example.org/";
+  data.sources.cloudflare = { ...cloudflare, status: "unconfigured", metrics: [], checkedAt: null,
+    consoleUrl: "https://someone@dash.cloudflare.com/" };
+  data.sources.googlePlay = { ...googlePlay, status: "empty", metrics: [],
+    consoleUrl: "https://play.google.com/store/apps" };
+  data.sources.firebase = { ...firebase, status: "unavailable", metrics: [],
+    message: "Analytics timed out.", consoleUrl: "http://analytics.google.com/" };
+  await page.route("**/gateway/insights?*", (route) => respond(route, data));
+  await page.goto("/admin");
+  const insights = page.getByRole("region", { name: "Platform insights" });
+  await expect(insights.getByText("1 of 4 reporting")).toBeVisible();
+  await expect(insights.getByText("0", { exact: true })).toBeVisible();
+  await expect(insights.getByRole("img")).toHaveAccessibleName("Daily Error events: 19 Dec: 0, 21 Dec: 0");
+  await expect(insights.getByText("Not configured")).toBeVisible();
+  await expect(insights.getByText("No data")).toBeVisible();
+  await expect(insights.getByText("Unavailable")).toBeVisible();
+  await expect(insights.getByText("Analytics timed out.")).toBeVisible();
+  await expect(insights.getByRole("link")).toHaveCount(0);
+  await expect(page.getByText("8/9 healthy")).toBeVisible();
+  await expect(page.getByText("New events", { exact: true })).toBeVisible();
+  await page.screenshot({ path: testInfo.outputPath("mixed-sources.png") });
+});
+
+test("operations isolates absent and malformed sources without hiding valid metrics", async ({ page }) => {
+  const data = adminInsights(7);
+  const { sentry, cloudflare, googlePlay } = data.sources;
+  cloudflare.metrics[0].value = Number.NaN;
+  googlePlay.metrics[0].value = 0.004;
+  await page.route("**/gateway/insights?*", (route) =>
+    respond(route, { ...data, sources: { sentry, cloudflare, googlePlay } }),
+  );
+  await page.goto("/admin");
+  const insights = page.getByRole("region", { name: "Platform insights" });
+  await expect(insights.getByText("2 of 4 reporting")).toBeVisible();
+  await expect(insights.getByText("<0.01%")).toBeVisible();
+  await expect(insights.getByText("Not reported")).toBeVisible();
+  await expect(insights.getByText(/invalid data for this source/)).toBeVisible();
+  await expect(insights.getByRole("article", { name: "Sentry" })).toBeVisible();
+});
+
+test("operations keeps unconfigured integrations compact on a phone", async ({ page }) => {
+  const data = adminInsights(7);
+  for (const source of Object.values(data.sources)) {
+    Object.assign(source, { status: "unconfigured", metrics: [], checkedAt: null, consoleUrl: null });
+  }
+  await page.route("**/gateway/insights?*", (route) => respond(route, data));
+  await page.setViewportSize({ width: 320, height: 640 });
+  await page.goto("/admin");
+  const summary = page.getByText("Not configured: Sentry, Cloudflare, Google Play, Firebase");
+  await expect(summary).toBeVisible();
+  await expect(page.getByText("New signups", { exact: true })).toBeInViewport();
+  const picker = await page.getByRole("radiogroup").boundingBox();
+  const refresh = await page.getByTitle("Refresh operations").boundingBox();
+  expect(refresh!.y).toBeLessThan(picker!.y + picker!.height);
+  await summary.click();
+  await expect(page.getByText("Not configured", { exact: true })).toHaveCount(4);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(320);
+});
+
+test("operations works without insights and retains only same-window data on retry", async ({ page }) => {
+  let status = 404;
+  await page.route("**/gateway/insights?*", (route) =>
+    respond(route, status === 200 ? adminInsights(7) : { message: "Unavailable" }, status),
+  );
+  await page.goto("/admin");
+  await expect(page.getByText(/Platform insights are unavailable/)).toBeVisible();
+  await expect(page.getByText("8/9 healthy")).toBeVisible();
+  await expect(page.getByText("New events", { exact: true })).toBeVisible();
+  status = 200;
+  await page.getByTitle("Refresh operations").click();
+  const sentry = page.getByRole("article", { name: "Sentry" });
+  await expect(sentry).toBeVisible();
+  status = 503;
+  await page.getByTitle("Refresh operations").click();
+  await expect(page.getByText(/Could not refresh insights/)).toBeVisible();
+  await expect(sentry).toBeVisible();
+  await page.getByRole("radio", { name: "Last 30 days" }).click();
+  await expect(page.getByText(/Platform insights are unavailable/)).toBeVisible();
+  await expect(sentry).toBeHidden();
+  status = 401;
+  await page.getByTitle("Refresh operations").click();
+  await expect(page.getByRole("heading", { name: "Lessgo admin" })).toBeVisible();
+  await expect(page.getByText("New events", { exact: true })).toBeHidden();
 });
 
 test("active campaigns refresh only on demand", async ({ page }) => {
@@ -452,6 +1058,24 @@ test("copies bug details without requesting or including the log", async ({
   );
   expect(copied).not.toContain("sanitized log line");
   expect(mockStates.get(page)!.requestCounts[detailPath] ?? 0).toBe(0);
+});
+
+test("tags feedback without showing bug diagnostics", async ({ page }) => {
+  mockStates.get(page)!.bug = {
+    ...bugSummary(),
+    kind: "feedback",
+    title: "Recurring events",
+    description: "Repeat game night every Friday.",
+    screen: null,
+    hasLogs: false,
+    logCharacters: 0,
+  };
+  await page.goto("/admin/bugs");
+  const card = page.locator(`#bug-${bugId}`);
+  await expect(card.getByText("Feedback", { exact: true })).toBeVisible();
+  await expect(card.getByRole("heading", { name: "Recurring events" })).toBeVisible();
+  await expect(card.getByText("Screen", { exact: true })).toBeHidden();
+  await expect(card.getByRole("button", { name: /Show local log/ })).toBeHidden();
 });
 
 test("reviews a user report with an internal audit note", async ({ page }) => {
@@ -1015,10 +1639,68 @@ function trends() {
   };
 }
 
-function adminStats() {
+function adminInsights(days: WindowDays): AdminInsights & { sources: Required<AdminInsights["sources"]> } {
+  const checkedAt = new Date(Date.now() - 120_000).toISOString();
+  const date = (ago: number) => new Date(Date.UTC(2026, 11, 22 - ago)).toISOString().slice(0, 10);
+  const daily = (values: number[], delay = 1) => days === 7
+    ? values.map((value, i) => ({ date: date(values.length - i - 1 + delay), value }))
+    : undefined;
+  const period = `${date(days)} to ${date(1)}`;
+  const source = {
+    status: "ok", checkedAt, message: null,
+    period: `${period} UTC`,
+  } as const;
   return {
-    generatedAt: now,
-    window: { from: now, to: now, days: 7 },
+    generatedAt: new Date().toISOString(),
+    days,
+    sources: {
+      sentry: {
+        ...source,
+        consoleUrl: "https://sentry.io/organizations/example/issues/",
+        metrics: [
+          { label: "Error events", value: 36, unit: "count", series: daily([3, 8, 6, 2, 11, 5, 1]) },
+          { label: "Distinct issues", value: 6, unit: "count", series: daily([2, 3, 2, 1, 4, 3, 1]) },
+        ],
+      },
+      cloudflare: {
+        ...source,
+        consoleUrl: "https://dash.cloudflare.com/?to=/:account/:zone/analytics/traffic",
+        metrics: [
+          { label: "HTTP requests", value: 160_420, unit: "count", series: daily([16820, 22800, 19520, 24860, 26240, 21780, 28400]) },
+          { label: "Cache hit rate", value: 84.7, unit: "percent", series: daily([80.7, 82.4, 85.2, 87.7, 84.9, 86.1, 86.5]) },
+          { label: "5xx responses", value: 23, unit: "count", series: daily([3, 5, 1, 0, 9, 3, 2]) },
+          { label: "Data served", value: 12_800_000_000, unit: "bytes", series: daily([1.3, 1.92, 1.58, 1.97, 2.08, 1.71, 2.24].map((gb) => gb * 1e9)) },
+        ],
+      },
+      googlePlay: {
+        ...source,
+        consoleUrl: "https://play.google.com/console/",
+        period: `Crash ${date(3)}, ANR ${date(4)} PT`,
+        metrics: [
+          { label: "User-perceived crash rate", value: 0.18, unit: "percent", series: daily([0.23, 0.16, 0.31, 0.28, 0.22, 0.15, 0.18], 3) },
+          { label: "User-perceived ANR rate", value: 0.04, unit: "percent", series: daily([0.06, 0.04, 0.03, 0.04, 0.05, 0.03, 0.04], 4) },
+        ],
+      },
+      firebase: {
+        ...source,
+        consoleUrl: "https://analytics.google.com/analytics/web/#/p123/reports/intelligenthome",
+        period: `${period} Asia/Kolkata`,
+        metrics: [
+          { label: "Active users", value: 1284, unit: "count", series: daily([248, 286, 232, 314, 386, 324, 458]) },
+          { label: "New users", value: 317, unit: "count", series: daily([37, 48, 52, 38, 62, 33, 47]) },
+          { label: "Sessions", value: 4250, unit: "count", series: daily([468, 564, 492, 617, 703, 602, 804]) },
+        ],
+      },
+    },
+  };
+}
+
+function adminStats(params: URLSearchParams) {
+  const from = params.get("from")!;
+  const to = params.get("to")!;
+  return {
+    generatedAt: new Date(Date.now() - 45_000).toISOString(),
+    window: { from, to, days: (Date.parse(to) - Date.parse(from)) / 86_400_000 },
     users: {
       total: 1_482,
       active: 1_370,

@@ -159,6 +159,11 @@ function CheckAnswer({ result, flights }: { result: CheckResult; flights: readon
         {place ? `, home ${place}` : ', no home location'}.
       </p>
       <p className="mt-0.5 text-xs text-ink-muted">{context.join(' · ')}</p>
+      {answer.theme && (
+        <p className="mt-2 break-words text-sm text-ink">
+          Theme: {answer.theme.active ? `${answer.theme.active.id} · revision ${answer.theme.active.revision}` : 'Standard Lessgo'}
+        </p>
+      )}
       <ul className="mt-3 divide-y divide-line border-t border-line" aria-label={`Flights for ${form.userId}`}>
         {Object.entries(answer.flights).map(([key, on]) => {
           const description = flights.find((flight) => flight.key === key)?.description;

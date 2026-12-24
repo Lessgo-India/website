@@ -33,6 +33,21 @@ test("rejects requests without an admin session", async () => {
   assert.equal(calls.length, 0);
 });
 
+test("forwards the selected insights window only for an authenticated admin", async () => {
+  const read = (query) => route.GET(
+    new Request(`http://local/api/admin/gateway/insights?${query}`),
+    context("insights"),
+  );
+  const response = await read("days=15");
+  assert.equal(response.status, 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.deepEqual(calls, [["insights", "?days=15", session]]);
+  assert.equal((await read("days=7&days=30")).status, 404);
+  session = null;
+  assert.equal((await read("days=7")).status, 401);
+  assert.equal(calls.length, 1);
+});
+
 test("forwards only documented paginated list and lazy detail reads", async () => {
   const list = await route.GET(
     new Request(
@@ -473,6 +488,32 @@ test("forwards exact partner mutations, including bodiless approval as Next deli
   );
   assert.equal(crossOrigin.status, 403);
   assert.equal(calls.length, 3);
+});
+
+test("forwards only the theme catalog and single small, same-origin PNG or JPEG artwork", async () => {
+  const base = "http://local/api/admin/gateway/themes";
+  const put = (body) => route.PUT(new Request(base, {
+    method: "PUT", headers: { ...sameOrigin, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  }), context("themes"));
+  const upload = (type, bytes, headers = sameOrigin) => {
+    const body = new FormData();
+    body.set("file", new Blob([new Uint8Array(bytes)], { type }), "logo.png");
+    return route.POST(new Request(`${base}/assets`, { method: "POST", headers, body }), context("themes", "assets"));
+  };
+  const update = { etag: "v1", catalog: { schemaVersion: 1, campaigns: [] } };
+  assert.equal((await route.GET(new Request(base), context("themes"))).status, 200);
+  assert.equal((await route.GET(new Request(`${base}?country=IN`), context("themes"))).status, 404);
+  assert.equal((await put(update)).status, 200);
+  assert.equal((await put({ ...update, flight: true })).status, 400);
+  assert.equal((await upload("image/webp", 128)).status, 415);
+  assert.equal((await upload("image/gif", 128)).status, 415);
+  assert.equal((await upload("image/png", 524289)).status, 413);
+  assert.equal((await upload("image/png", 128, { origin: "https://other.invalid" })).status, 403);
+  assert.equal((await upload("image/png", 128)).status, 200);
+  assert.equal((await upload("image/jpeg", 128)).status, 200);
+  assert.deepEqual(calls.map(([path]) => path), ["themes", "themes", "themes/assets", "themes/assets"]);
+  assert.equal(calls[2][3].formData.get("file").size, 128);
 });
 
 test("validates and forwards one same-origin partner logo file", async () => {

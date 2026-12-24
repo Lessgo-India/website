@@ -8,8 +8,8 @@ The Lessgo website. It does four jobs:
    drive app installs.
 2. **Web client** — shareable event deep links (`/e/:id`) so an invited guest can
    RSVP in a browser without installing the app.
-3. **Admin portal** — an authenticated operations dashboard with production
-   health, aggregate metrics, and Bug House triage. Its **Partners** section
+3. **Admin portal** — an authenticated operations dashboard with service
+   health, product activity, platform insights and Bug House triage. Its **Partners** section
    (`/admin/partners`, dummy data for now) onboards merchants — their category
    decides the partner type: in-store, online checkout code or bookings via
    the partner's API — issues their logins (user ID + one-time temporary
@@ -151,10 +151,12 @@ Next.js assets and the main Lessgo routes untouched. To publish the subdomain:
 3. Keep Cloudflare SSL/TLS in **Full (strict)** mode and verify
    `https://design.lessgo.in` after Railway issues the certificate.
 
-For the Bug House workflow, deploy the gateway first, this website second, and
-mobile `0.0.414` or newer last. The website never receives the gateway admin
-key in browser code; its route handler keeps that credential server-side and
-allowlists only the current dashboard and Bug House operations.
+For the Bug House feedback tab, deploy the notification service, then the
+gateway, this website, and mobile last. Feedback and feature requests share
+the report queue and alerts but have a Feedback tag and no app logs.
+The website never receives the gateway admin key in browser code;
+its route handler keeps that credential server-side and
+allowlists only documented admin operations.
 
 ### Smart app download link
 
@@ -547,6 +549,41 @@ HSR outlets have counter-staff logins, so their removal points to Team, while
 Whitefield can go (its online advances are refunded); removing Strike Zone's
 Lower Parel outlet leaves UPI advances to refund.
 
+## Admin → Operations
+
+`/admin` → **Overview** puts service health and Lessgo product activity alongside
+four independent reports:
+
+| Source | Metrics |
+| --- | --- |
+| Sentry | Error events and distinct issues |
+| Cloudflare | HTTP requests, cache hit rate, 5xx responses and data served |
+| Google Play Console | User-perceived crash and ANR rates from Android vitals |
+| Firebase Analytics (GA4) | Active users, new users and sessions. GA4 new users are not Lessgo account signups. |
+
+The 1/7/15/30-day selector changes both the rolling product window and the
+requested report window. Each source shows its own coverage and check time:
+completed days can differ by time zone, and Play may publish crash and ANR
+rates for different days. Gaps in daily charts are not zeroes. **Refresh**
+requests a new snapshot on demand; the gateway can reuse readings for up to
+five minutes. Service health and **All time** are independent of the window.
+
+The browser makes one authenticated `GET /api/admin/gateway/insights?days=7`
+request for the reports. The [admin policy](web/lib/adminGatewayPolicy.js)
+requires exactly one `days` value from the selector and forwards the read to
+`GET /admin/insights?days=7`. Configure providers on **gateway-service** only;
+no provider credentials or additional public environment variables belong in
+this site. Only links to the providers' HTTPS consoles open outside the site.
+
+An unconfigured source, an empty report and a failed request are shown
+separately from service health. An older gateway without this endpoint still
+serves the rest of Operations. After a failed refresh, only a snapshot for the
+same window can remain visible, with a warning.
+
+Run `npm run test:admin-policy` for the authenticated route and query rules.
+After `npm run build`, `npm run test:admin-e2e -- --grep operations` exercises
+the overview with local Playwright fixtures, without live provider access.
+
 ## 🛫 Admin → Flights
 
 `/admin/flights` rolls features out by ring and region. The gateway evaluates
@@ -585,6 +622,105 @@ The admin BFF allowlists exactly these routes and checks both bodies' shape
 records the admin (`x-admin-user`) with each change. Flights has no dummy
 mode. `npm run test:admin-policy` covers the allowlist and the page's rules
 ([`web/lib/adminFlightsView.ts`](web/lib/adminFlightsView.ts)).
+
+## Admin → Themes
+
+1. Choose **Themes** between **Flights** and **Settings** in the admin sidebar
+   (bottom navigation on smaller screens), or open `/admin/themes` directly.
+   Check the environment badge, then choose **New campaign**, **Edit** or **Copy**.
+   The preview appears beside the editor on tablets and desktops. On phones,
+   use **Jump to preview**. Unsaved changes stay in the browser only.
+2. Name the campaign, choose **Worldwide** or add account countries, and set
+   the UTC start and exclusive end. Local equivalents are shown for reference.
+   A country campaign wins over a simultaneous worldwide campaign. Two enabled
+   schedules sharing a country (or two worldwide schedules) cannot overlap.
+3. **Launcher icon** defaults to **No seasonal icon**. In New, Edit or Copy,
+   select a card to offer a bundled Home Screen icon. The thumbnails and
+   minimum app versions come from the gateway's release catalog for this
+   environment. Switch iOS/Android to see the selection in the Day and Night
+   previews. Older builds still get the in-app theme. Users apply the icon in
+   Profile → Appearance and can restore the default there even after expiry.
+   Clearing the selection stops offering it, not a user's existing choice.
+4. Edit Day and Night separately. Each tab inherits its usual palette until
+   customized. The editor lightens or darkens **On fill** against the tab fill
+   and **Text** against the tab's surfaces until both reach at least 4.5:1.
+   It previews and publishes the adjusted colors without changing the fill,
+   secondary color or brand gradient. Check white action labels in both previews. The
+   motif decorates the in-app mark and Home. Optional header, About and Home artwork must be static
+   public PNGs up to 512 KiB and 1024 × 1024 each. These uploads do not change
+   the device launcher, fonts or app controls.
+   Select **Splash** beside the platform controls to preview the Day and Night
+   launch covers. Every campaign uses its brand gradient, Home colors and
+   motif automatically, even if it was published before this feature. No
+   extra JSON field, image or launcher selection is required. Use **About icon**
+   for the large mark (468 px) and **Header logo** for small marks (108 px).
+   iOS uses verified images and falls back between the two logo slots. Android
+   can show the same logo when its stored digest matches an image shipped in
+   the app; the Android preview checks the published image, not an unsaved
+   replacement. The phone's native first frame stays unchanged.
+   A worldwide logo can appear on Splash and Welcome before sign-in only
+   with an unrestricted 100% rollout for the environment's default ring.
+   If the app hasn't confirmed an eligible theme in time, it launches with
+   its standard cover rather than waiting. Choose **Screens** to return.
+   **Event banner** (optional) invites people to plan an event for the
+   campaign. Set the event type (such as Christmas, up to 24 characters), an
+   emoji, the banner text and a cover photo. Any JPG, PNG or WebP works: the
+   browser crops it to 16:9 at 1200 × 675. In the app an animated banner about
+   half an event card tall appears above Live Events; tapping it opens Create
+   Event with that cover and type, and the type is listed first in the event
+   editors. It appears and disappears with the campaign and the `custom_theme`
+   flight, on iOS and Android. Events already created keep their type and cover.
+   Older app versions ignore it.
+5. **Publish campaign** uploads changed art and saves the schedule. Production
+   requires confirmation. A concurrent edit reloads the published schedule;
+   review it before keeping your draft. A failed publish leaves the previous
+   schedule in force. Remove expired or disabled entries to free catalog space.
+6. Separately, set the `custom_theme` flight's minimum app version and audience
+   in `/admin/flights`. Start with Devs, then Team, Beta and a small percentage
+   of Everyone. Check an account with its mobile platform and version. The app
+   discovers the switch at sign-in or on a stale foreground refresh; enabled
+   apps also refresh while open and at schedule boundaries.
+
+Edit a campaign, uncheck **Enabled** and publish to allow the next eligible
+theme. Turn off `custom_theme` to restore the standard app for everyone on
+refresh. Offline branding expires within five minutes, or sooner at a schedule
+boundary. To restore an older look, republish just that campaign. The admin
+proxy allows only GET/PUT `themes` and POST `themes/assets`; the gateway owns
+the shared Firebase version and ETag. No storage credentials are sent to the editor.
+
+### Reuse colors as JSON
+
+In **New campaign**, **Edit** or **Copy**, open **Colors**. **Download JSON**
+exports the complete current palette, including inherited values, before you
+publish. For a blank template use a new campaign. Pick a tab, enable **Customize
+tab accents** and expand **Screen shades** to edit individual colors and opacity.
+Selecting a tab in either preview changes both previews. Turning off customization
+restores that tab's defaults for the selected appearance.
+
+**Import JSON** reads one UTF-8 `.json` file (maximum 32 KiB) in the browser.
+It replaces only the draft's colors after checking the whole file. Invalid
+files leave the previous draft intact. Names, schedule, countries, launcher icon,
+motif, images and the flight do not travel with the file. Review the adjusted colors and use
+**Publish campaign** to save. The full published catalog is limited to 32,000
+bytes; remove expired campaigns when needed.
+
+The file has `schemaVersion: 1`, `light` (Day) and `dark` (Night). Each appearance
+has a three-color `brand` array and a `screens` object. Include **all five**
+palettes: `home` (Events), `groups`, `split` (Balances), `updates` (Vibes) and
+`profile`. Related screens and sheets inherit these palettes; this is not a
+list of navigation routes. Each palette has these required fields:
+
+| Fields | Value |
+| --- | --- |
+| `accent`, `accent2`, `accentText`, `onAccent` | Fill, secondary, accent text, and label on fill, each `#RRGGBB` |
+| `bg`, `bg2`, `surface`, `surface2`, `ink`, `muted` | Backgrounds, cards and text, each `#RRGGBB` |
+| `grad` | Two `#RRGGBB` hero stops, separate from the three brand stops |
+| `faint`, `overlay`, `glass`, `glassBorder`, `glow`, `chipGlow` | `#RRGGBBAA`, where `00` is transparent and `FF` opaque |
+
+Text colors are adjusted to at least 4.5:1 against their surfaces. Keep Day
+surfaces light and Night surfaces dark to preserve the fixed money and status
+colors. Fonts, layout, image-backed scrims, executable code and URLs are not
+configurable. An older mobile build may show only the accents and brand gradient.
 
 ## 📂 Project structure
 

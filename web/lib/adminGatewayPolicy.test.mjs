@@ -19,6 +19,40 @@ import {
 
 const id = "66aa11bb22cc33dd44ee55ff";
 
+test("themes accept only the optional launcher key, never preview data or an artwork URL", () => {
+  const valid = (extra) =>
+    isValidAdminPutBody(["themes"], {
+      etag: "revision",
+      catalog: {
+        schemaVersion: 1,
+        campaigns: [{
+          id: "winter", name: "Winter", revision: 1, enabled: true, countries: "worldwide", startsAt: 1, endsAt: 10,
+          pack: { light: {}, dark: {}, motif: "snow", assets: {}, ...extra },
+        }],
+      },
+    });
+  assert.equal(valid({}), true);
+  assert.equal(valid({ launcherIcon: "christmas" }), true);
+  for (const launcherIcon of [null, "", 5, {}, "../icon", "https://example.org/art.png", "data:image/png;base64,aaa"]) {
+    assert.equal(valid({ launcherIcon }), false);
+  }
+  assert.equal(valid({ launcherIcon: "christmas", preview: "preview" }), false);
+
+  const cover = {
+    key: "theme-assets/33333333-3333-4333-8333-333333333333.jpg",
+    sha256: "c".repeat(64), bytes: 1000, width: 1200, height: 675,
+  };
+  const event = { type: "Christmas", emoji: "🎄", title: "Plan your Christmas", cover };
+  assert.equal(valid({ event }), true);
+  assert.equal(valid({ event: { ...event, subtitle: "Tap to start" }, launcherIcon: "christmas" }), true);
+  for (const change of [
+    { type: "x".repeat(25) }, { title: "" }, { cover: undefined }, { url: "https://example.org" },
+    { cover: { ...cover, key: "https://example.org/cover.jpg" } }, { cover: { ...cover, url: "x" } },
+  ]) {
+    assert.equal(valid({ event: { ...event, ...change } }), false);
+  }
+});
+
 test("allows only known admin reads and their documented query parameters", () => {
   assert.equal(isAllowedAdminRead(["health"], new URLSearchParams()), true);
   assert.equal(
@@ -52,6 +86,27 @@ test("allows only known admin reads and their documented query parameters", () =
     true,
   );
   assert.equal(isAllowedAdminRead(["reports", id], new URLSearchParams()), true);
+});
+
+test("insights are read-only and require exactly one supported window", () => {
+  const read = (query) =>
+    isAllowedAdminRead(["insights"], new URLSearchParams(query));
+  for (const days of [1, 7, 15, 30]) {
+    assert.equal(read(`days=${days}`), true);
+  }
+  for (const query of [
+    "", "days=", "days=0", "days=2", "days=31", "days=07", "days=7.0",
+    "days=7&days=7", "days=7&source=sentry", "from=2026-01-01",
+  ]) {
+    assert.equal(read(query), false, query);
+  }
+  assert.equal(
+    isAllowedAdminRead(["insights", "sentry"], new URLSearchParams("days=7")),
+    false,
+  );
+  for (const write of [isAllowedAdminPost, isAllowedAdminPut, isAllowedAdminPatch, isAllowedAdminDelete]) {
+    assert.equal(write(["insights"]), false);
+  }
 });
 
 test("allows only documented notification campaign reads", () => {

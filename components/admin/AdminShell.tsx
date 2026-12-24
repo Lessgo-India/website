@@ -11,6 +11,7 @@ import {
   Gauge,
   Handshake,
   LogOut,
+  Palette,
   RefreshCw,
   Settings,
   ShieldAlert,
@@ -40,6 +41,7 @@ const NAVIGATION: readonly AdminNavItem[] = [
   // Partner onboarding ships with the partner portal (web/lib/partner/config.ts).
   ...(PARTNER_PORTAL_CONFIG.enabled ? [{ href: '/admin/partners', label: 'Partners', icon: Handshake }] : []),
   { href: '/admin/flights', label: 'Flights', icon: Flag },
+  { href: '/admin/themes', label: 'Themes', icon: Palette },
   { href: '/admin/settings', label: 'Settings', icon: Settings },
 ];
 
@@ -47,6 +49,7 @@ const NAVIGATION: readonly AdminNavItem[] = [
 const BOTTOM_NAV_COLUMNS: Record<number, string> = {
   6: 'grid-cols-6',
   7: 'grid-cols-7',
+  8: 'grid-cols-8',
 };
 
 export default function AdminShell({ children }: { children: ReactNode }) {
@@ -80,7 +83,7 @@ export default function AdminShell({ children }: { children: ReactNode }) {
 
   return (
     <div className="admin-shell min-h-screen bg-bg text-ink lg:grid lg:grid-cols-[240px_minmax(0,1fr)]">
-      <aside className="sticky top-0 hidden h-screen border-r border-line bg-surface lg:flex lg:flex-col">
+      <aside className="sticky top-0 hidden h-screen h-dvh overflow-y-auto border-r border-line bg-surface lg:flex lg:flex-col">
         <div className="flex items-center gap-3 border-b border-line px-5 py-5">
           <Image
             src="/admin-icon.png"
@@ -121,7 +124,7 @@ export default function AdminShell({ children }: { children: ReactNode }) {
       </aside>
 
       <div className="min-w-0">
-        <header className="admin-safe-top sticky top-0 z-40 flex items-center gap-3 border-b border-line bg-surface/95 px-4 py-3 backdrop-blur lg:hidden">
+        <header className="admin-safe-top sticky top-0 z-40 flex items-center gap-3 border-b border-line bg-surface px-4 py-3 lg:hidden">
           <Image
             src="/admin-icon.png"
             alt=""
@@ -194,7 +197,7 @@ export default function AdminShell({ children }: { children: ReactNode }) {
           ) : null}
         </div>
 
-        <main className="admin-content min-w-0">
+        <main className="admin-content min-w-0 max-[480px]:pb-[calc(7rem+env(safe-area-inset-bottom))]">
           <div
             hidden={!pwa.online}
             aria-hidden={!pwa.online}
@@ -208,7 +211,7 @@ export default function AdminShell({ children }: { children: ReactNode }) {
 
       <nav
         aria-label="Admin sections"
-        className={`admin-bottom-nav fixed inset-x-0 bottom-0 z-50 grid border-t border-line bg-surface/95 px-2 pt-2 backdrop-blur lg:hidden ${
+        className={`admin-bottom-nav fixed inset-x-0 bottom-0 z-50 grid border-t border-line bg-surface px-2 pt-2 max-[480px]:grid-cols-4 lg:hidden ${
           BOTTOM_NAV_COLUMNS[NAVIGATION.length] ?? 'grid-cols-7'
         }`}
       >
@@ -274,7 +277,7 @@ function AdminNavLink({
       }}
       className={
         mobile
-          ? `flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-md px-1 text-[11px] font-semibold ${active ? 'bg-profile-tint text-profile' : 'text-ink-muted'}`
+          ? `flex min-h-14 min-w-0 flex-col items-center justify-center gap-1 rounded-md px-1 text-[11px] font-semibold max-[480px]:min-h-11 ${active ? 'bg-profile-tint text-profile' : 'text-ink-muted'}`
           : `flex min-h-11 items-center gap-3 rounded-md px-3 text-sm font-semibold transition-colors ${active ? 'bg-profile-tint text-ink' : 'text-ink-muted hover:bg-surface-2 hover:text-ink'}`
       }
     >

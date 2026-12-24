@@ -5,6 +5,7 @@ import {
   isAllowedAdminPut,
   isAllowedAdminRead,
   isAdminPartnerLogoUpload,
+  isAdminThemeUpload,
   isBodylessAdminPost,
   isValidAdminAlertUnsubscribeBody,
   isValidAdminPatchBody,
@@ -104,15 +105,21 @@ async function readJsonBody(
 }
 
 const PARTNER_LOGO_MAX_BYTES = 10 * 1024 * 1024;
+/** PNG marks, and the JPEG event cover the editor prepares. */
+const THEME_ASSET_TYPES = new Set(["image/png", "image/jpeg"]);
 const PARTNER_LOGO_TYPES = new Set([
   "image/jpeg",
   "image/png",
   "image/webp",
 ]);
 
-async function readPartnerLogoBody(
+async function readImageBody(
   request: Request,
+  theme: boolean,
 ): Promise<{ formData: FormData } | { response: Response }> {
+  const label = theme ? "Theme artwork" : "Partner logo";
+  const maxBytes = theme ? 512 * 1024 : PARTNER_LOGO_MAX_BYTES;
+  const sizeError = `${label} must be ${theme ? "512 KiB" : "10 MB"} or smaller.`;
   if (
     !(request.headers.get("content-type") ?? "").startsWith(
       "multipart/form-data;",
@@ -120,17 +127,17 @@ async function readPartnerLogoBody(
   ) {
     return {
       response: reply(415, {
-        message: "Partner logo uploads require multipart form data.",
+        message: `${label} uploads require multipart form data.`,
       }),
     };
   }
   const declaredLength = Number(request.headers.get("content-length") ?? 0);
   if (
     Number.isFinite(declaredLength) &&
-    declaredLength > PARTNER_LOGO_MAX_BYTES + 64 * 1024
+    declaredLength > maxBytes + 64 * 1024
   ) {
     return {
-      response: reply(413, { message: "Partner logo must be 10 MB or smaller." }),
+      response: reply(413, { message: sizeError }),
     };
   }
 
@@ -139,7 +146,7 @@ async function readPartnerLogoBody(
     formData = await request.formData();
   } catch {
     return {
-      response: reply(400, { message: "Invalid partner logo upload." }),
+      response: reply(400, { message: `Invalid ${label.toLowerCase()} upload.` }),
     };
   }
   const entries = [...formData.entries()];
@@ -150,21 +157,21 @@ async function readPartnerLogoBody(
   ) {
     return {
       response: reply(400, {
-        message: "Upload exactly one partner logo file.",
+        message: `Upload exactly one ${label.toLowerCase()} file.`,
       }),
     };
   }
   const file = entries[0][1];
-  if (!PARTNER_LOGO_TYPES.has(file.type.toLowerCase())) {
+  if (theme ? !THEME_ASSET_TYPES.has(file.type) : !PARTNER_LOGO_TYPES.has(file.type.toLowerCase())) {
     return {
       response: reply(415, {
-        message: "Partner logo must be a JPG, PNG or WebP image.",
+        message: theme ? "Theme artwork must be a PNG, or a JPEG event cover." : "Partner logo must be a JPG, PNG or WebP image.",
       }),
     };
   }
-  if (file.size <= 0 || file.size > PARTNER_LOGO_MAX_BYTES) {
+  if (file.size <= 0 || file.size > maxBytes) {
     return {
-      response: reply(413, { message: "Partner logo must be 10 MB or smaller." }),
+      response: reply(413, { message: sizeError }),
     };
   }
   return { formData };
@@ -297,8 +304,9 @@ export function createAdminGatewayHandlers<Session>(
       return reply(403, { message: "Cross-origin admin mutation denied." });
     }
 
-    if (isAdminPartnerLogoUpload(parsed.segments)) {
-      const parsedForm = await readPartnerLogoBody(request);
+    const themeUpload = isAdminThemeUpload(parsed.segments);
+    if (themeUpload || isAdminPartnerLogoUpload(parsed.segments)) {
+      const parsedForm = await readImageBody(request, themeUpload);
       if ("response" in parsedForm) return parsedForm.response;
       const result = await deps.callGateway(
         parsed.segments.join("/"),
